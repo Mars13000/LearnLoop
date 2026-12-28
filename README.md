@@ -21,7 +21,12 @@ Dann `http://localhost:8000` im Browser öffnen. Service Worker und Installierba
 - Acht einstellbare Phasenintervalle pro Fach (Vorgabe: 1, 2, 4, 7, 14, 30, 60, 120 Tage)
 - Richtige Antwort: eine Phase weiter; falsche Antwort: Phase 1
 - Fachübergreifende Labels: Ein Label kann Karten aus verschiedenen Fächern markieren und beim Lernen als gemeinsamer Abfragestapel gefiltert werden
+- Die automatische Abfrage kann gleichzeitig nach Label und Thema/Kapitel gefiltert werden
 - Karten lassen sich im Kartenbereich über „Phase ändern“ manuell in eine beliebige Phase zwischen 1 und 8 verschieben
+- Im Kartenbereich lassen sich mehrere Karten auswählen und gemeinsam in eine Phase verschieben
+- Beim Aufdecken der Lösung bleibt die eingegebene eigene Antwort darüber zum Vergleichen sichtbar
+- Individuelle Abfragen lassen sich nach Fach, Thema/Kapitel und Label filtern, benennen und speichern
+- In individuellen Abfragen bleiben falsche Karten im Stapel, bis sie richtig beantwortet werden; korrekt beantwortete Karten werden entfernt und eine vollständig abgeschlossene Abfrage wird automatisch gelöscht
 - CSV-Import mit `subject,topic,question,answer,reverse,labels` (alternativ deutsche Überschriften); mehrere Labels pro Karte mit `|` trennen
 - ZIP-Import für Karten mit Bildern: ZIP mit einer CSV-Datei und den Bilddateien auswählen. Optional `questionImage,answerImage` (oder deutsche Bildspalten) verwenden und darin die Dateinamen angeben
 - JSON-Backup enthält auch Bilder und Lernstände; Import ersetzt den lokalen Datenbestand nach Bestätigung

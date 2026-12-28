@@ -19,9 +19,17 @@ let data;
 let page = "study";
 let selectedSubjectId = null;
 let selectedLabelId = "";
+let selectedTopicId = "";
+let selectedCardIds = new Set();
 let currentStudy = null;
 let answerRevealed = false;
 let typedComparison = null;
+let typedAnswer = "";
+let activeCustomQuizId = null;
+let customAnswerRevealed = false;
+let customTypedComparison = null;
+let customTypedAnswer = "";
+let currentCustomStudy = null;
 let pendingInstallPrompt = null;
 let toastTimeout;
 
@@ -60,7 +68,7 @@ function createId() {
 }
 
 function emptyData() {
-  return { version: 1, subjects: [], labels: [] };
+  return { version: 1, subjects: [], labels: [], customQuizzes: [] };
 }
 
 function escapeHtml(value = "") {
@@ -123,6 +131,7 @@ function dueCards() {
   const due = [];
   for (const { subject, topic, card } of allCards()) {
     if (selectedLabelId && !(card.labels || []).includes(selectedLabelId)) continue;
+    if (selectedTopicId && topic.id !== selectedTopicId) continue;
     if (card.dueAt <= now) due.push({ subject, topic, card, direction: "forward", dueAt: card.dueAt });
     if (card.reverse && card.reverseDueAt <= now) {
       due.push({ subject, topic, card, direction: "reverse", dueAt: card.reverseDueAt });
@@ -131,7 +140,114 @@ function dueCards() {
   return due.sort((left, right) => left.dueAt - right.dueAt);
 }
 
+function customQuizTopicOptions(subjectId, selectedTopicId = "") {
+  const subject = data.subjects.find((item) => item.id === subjectId);
+  if (!subject) return '<option value="">Alle Themen</option>';
+  return `<option value="">Alle Themen</option>${subject.topics.map((topic) =>
+    `<option value="${escapeHtml(topic.id)}" ${topic.id === selectedTopicId ? "selected" : ""}>${escapeHtml(topic.name)}</option>`
+  ).join("")}`;
+}
+
+function customQuizMatches(cardInfo, quiz) {
+  return (!quiz.subjectId || cardInfo.subject.id === quiz.subjectId) &&
+    (!quiz.topicId || cardInfo.topic.id === quiz.topicId) &&
+    (!quiz.labelId || (cardInfo.card.labels || []).includes(quiz.labelId));
+}
+
+function activeCustomQuiz() {
+  return data.customQuizzes.find((quiz) => quiz.id === activeCustomQuizId) || null;
+}
+
+function customQuizCards() {
+  const quiz = activeCustomQuiz();
+  if (!quiz) return [];
+  return allCards().filter(({ card }) => quiz.cardIds.includes(card.id));
+}
+
+function renderCustomQuizSection() {
+  return `
+    <section class="panel custom-quiz-panel">
+      <div class="page-heading">
+        <div><h2>Individuelle Abfragen</h2><p class="subheading">Gespeicherte Abfragestapel nach Fach, Thema und Label erstellen.</p></div>
+        <button class="button button-primary" data-action="create-custom-quiz">Neue Abfrage</button>
+      </div>
+      ${data.customQuizzes.length ? `<div class="custom-quiz-list">${data.customQuizzes.map((quiz) => {
+        const remaining = quiz.cardIds.length;
+        return `<div class="custom-quiz-row">
+          <div><strong>${escapeHtml(quiz.name)}</strong><span>${remaining} ${remaining === 1 ? "Karte" : "Karten"} offen</span></div>
+          <div class="custom-quiz-actions">
+            <button class="button small-button" data-action="start-custom-quiz" data-quiz-id="${escapeHtml(quiz.id)}">Starten</button>
+            <button class="button small-button button-quiet" data-action="delete-custom-quiz" data-quiz-id="${escapeHtml(quiz.id)}">Löschen</button>
+          </div>
+        </div>`;
+      }).join("")}</div>` : '<p class="muted">Noch keine individuelle Abfrage gespeichert.</p>'}
+    </section>`;
+}
+
+function renderCustomQuizStudy() {
+  const quiz = activeCustomQuiz();
+  if (!quiz) {
+    activeCustomQuizId = null;
+    return null;
+  }
+  let cards = customQuizCards();
+  if (!cards.length) {
+    data.customQuizzes = data.customQuizzes.filter((item) => item.id !== quiz.id);
+    activeCustomQuizId = null;
+    saveData();
+    return null;
+  }
+
+  if (!currentCustomStudy || !quiz.cardIds.includes(currentCustomStudy.card.id)) {
+    currentCustomStudy = cards[0];
+  }
+  const { subject, topic, card } = currentCustomStudy;
+  const question = card.question;
+  const answer = card.answer;
+  const questionImage = card.questionImage;
+  const answerImage = card.answerImage;
+
+  return `
+    <section class="page-heading">
+      <div><h1>${escapeHtml(quiz.name)}</h1><p class="subheading">${quiz.cardIds.length} ${quiz.cardIds.length === 1 ? "Karte" : "Karten"} offen</p></div>
+      <div class="custom-quiz-toolbar">
+        <button class="button ${quiz.resetWrongToPhaseOne ? "button-primary" : ""}" data-action="toggle-custom-reset">${quiz.resetWrongToPhaseOne ? "✓ " : ""}Falsch: in Phase 1</button>
+        <button class="button" data-action="stop-custom-quiz">Abfrage verlassen</button>
+      </div>
+    </section>
+    <article class="study-card">
+      <div class="study-meta">
+        <span>${escapeHtml(subject.name)} · ${escapeHtml(topic.name)}</span>
+        <span class="phase-pill">Phase ${card.phase} von 8</span>
+      </div>
+      <div class="card-side${cardTextSizeClass(question)}">${formatCardText(question || "")}${questionImage ? `<img class="card-image" src="${questionImage}" alt="Bild auf der Frageseite">` : ""}</div>
+      ${(card.labels || []).length ? `<div class="label-list">${card.labels.map((id) => data.labels.find((label) => label.id === id)).filter(Boolean).map((label) => `<span class="label-chip">${escapeHtml(label.name)}</span>`).join("")}</div>` : ""}
+      ${customAnswerRevealed ? `
+        ${customTypedAnswer.trim() ? `<div class="user-answer"><span>Deine Angabe</span><div>${formatCardText(customTypedAnswer)}</div></div>` : ""}
+        <div class="card-side answer-side${cardTextSizeClass(answer)}">${formatCardText(answer || "")}${answerImage ? `<img class="card-image" src="${answerImage}" alt="Bild auf der Antwortseite">` : ""}</div>
+        ${customTypedComparison ? `<p class="check-result">${customTypedComparison}</p>` : ""}
+        <div class="assessment-actions">
+          <button class="button button-danger" data-action="custom-answer-wrong">Nicht gewusst</button>
+          <button class="button button-success" data-action="custom-answer-correct">Gewusst</button>
+        </div>` : `
+        <div class="study-write">
+          <label class="field-label" for="custom-typed-answer">Antwort schreiben (optional)</label>
+          <textarea id="custom-typed-answer" placeholder="Deine Antwort …"></textarea>
+          <div class="study-actions">
+            <button class="button" data-action="custom-compare-answer">Antwort abgleichen</button>
+            <button class="button button-primary" data-action="custom-reveal-answer">Antwort aufdecken</button>
+          </div>
+        </div>`}
+    </article>
+    <p class="queue-note">Richtig beantwortete Karten werden aus diesem Stapel entfernt. Falsch beantwortete Karten bleiben offen.</p>`;
+}
+
 function renderStudyPage() {
+  if (activeCustomQuizId) {
+    const customQuizPage = renderCustomQuizStudy();
+    if (customQuizPage) return customQuizPage;
+  }
+  currentCustomStudy = null;
   const due = dueCards();
   const currentIsDue = currentStudy && due.some((item) =>
     item.card.id === currentStudy.card.id && item.direction === currentStudy.direction
@@ -140,20 +256,22 @@ function renderStudyPage() {
     currentStudy = due[0] || null;
     answerRevealed = false;
     typedComparison = null;
+    typedAnswer = "";
   }
 
   const subjectCount = data.subjects.length;
   if (!currentStudy) {
     return `
       <section class="page-heading">
-        <div><h1>Lernen</h1><p class="subheading">${selectedLabelId ? "Für dieses Label sind gerade keine Karten fällig." : "Dein Abfragestapel ist leer."}</p></div>
-        ${labelFilter()}
+        <div><h1>Lernen</h1><p class="subheading">${selectedLabelId || selectedTopicId ? "Für diese Filter sind gerade keine Karten fällig." : "Dein Abfragestapel ist leer."}</p></div>
+        ${studyFilters()}
       </section>
+      ${renderCustomQuizSection()}
       <section class="empty-state">
         <div class="empty-symbol" aria-hidden="true">✓</div>
-        <h2>${subjectCount ? (selectedLabelId ? "Keine fälligen Karten mit diesem Label" : "Alles für jetzt gelernt") : "Erstelle dein erstes Fach"}</h2>
+        <h2>${subjectCount ? (selectedLabelId || selectedTopicId ? "Keine fälligen Karten mit diesen Filtern" : "Alles für jetzt gelernt") : "Erstelle dein erstes Fach"}</h2>
         <p>${subjectCount
-          ? (selectedLabelId ? "Wähle ein anderes Label oder alle Fächer, um weitere fällige Karten zu sehen." : "Sobald Karten fällig sind, erscheinen sie hier automatisch.")
+          ? (selectedLabelId || selectedTopicId ? "Ändere oder entferne einen der Filter, um weitere fällige Karten zu sehen." : "Sobald Karten fällig sind, erscheinen sie hier automatisch.")
           : "Lege ein Fach und Thema an und füge deine ersten Karteikarten hinzu."}</p>
         <button class="button button-primary" data-page="${subjectCount ? "cards" : "cards"}">
           ${subjectCount ? "Karten verwalten" : "Fach und Karten anlegen"}
@@ -173,8 +291,9 @@ function renderStudyPage() {
   return `
     <section class="page-heading">
       <div><h1>Lernen</h1><p class="subheading">${count} ${count === 1 ? "Karte" : "Karten"} im Abfragestapel</p></div>
-      ${labelFilter()}
+      ${studyFilters()}
     </section>
+    ${renderCustomQuizSection()}
     <article class="study-card">
       <div class="study-meta">
         <span>${escapeHtml(subject.name)} · ${escapeHtml(topic.name)}${direction === "reverse" ? " · umgedreht" : ""}</span>
@@ -183,6 +302,7 @@ function renderStudyPage() {
       <div class="card-side${cardTextSizeClass(question)}">${formatCardText(question || "")}${questionImage ? `<img class="card-image" src="${questionImage}" alt="Bild auf der Frageseite">` : ""}</div>
       ${(card.labels || []).length ? `<div class="label-list">${card.labels.map((id) => data.labels.find((label) => label.id === id)).filter(Boolean).map((label) => `<span class="label-chip">${escapeHtml(label.name)}</span>`).join("")}</div>` : ""}
       ${answerRevealed ? `
+        ${typedAnswer.trim() ? `<div class="user-answer"><span>Deine Angabe</span><div>${formatCardText(typedAnswer)}</div></div>` : ""}
         <div class="card-side answer-side${cardTextSizeClass(answer)}">${formatCardText(answer || "")}${answerImage ? `<img class="card-image" src="${answerImage}" alt="Bild auf der Antwortseite">` : ""}</div>
         ${typedComparison ? `<p class="check-result">${typedComparison}</p>` : ""}
         <div class="assessment-actions">
@@ -201,14 +321,26 @@ function renderStudyPage() {
     <p class="queue-note">Richtige Antworten rücken eine Phase weiter. Falsche Antworten starten wieder in Phase 1.</p>`;
 }
 
-function labelFilter() {
-  if (!data.labels.length) return "";
-  return `<label class="study-filter">Nach Label
-    <select id="study-label">
-      <option value="">Alle Fächer und Labels</option>
-      ${data.labels.map((label) => `<option value="${escapeHtml(label.id)}" ${label.id === selectedLabelId ? "selected" : ""}>${escapeHtml(label.name)}</option>`).join("")}
-    </select>
-  </label>`;
+function studyFilters() {
+  const topics = allCards().map(({ subject, topic }) => ({ subject, topic }));
+  const uniqueTopics = [...new Map(topics.map(({ subject, topic }) =>
+    [topic.id, { subject, topic }]
+  )).values()];
+  if (!data.labels.length && !uniqueTopics.length) return "";
+  return `<div class="study-filter-group">
+    ${data.labels.length ? `<label class="study-filter">Nach Label
+      <select id="study-label">
+        <option value="">Alle Labels</option>
+        ${data.labels.map((label) => `<option value="${escapeHtml(label.id)}" ${label.id === selectedLabelId ? "selected" : ""}>${escapeHtml(label.name)}</option>`).join("")}
+      </select>
+    </label>` : ""}
+    ${uniqueTopics.length ? `<label class="study-filter">Nach Thema/Kapitel
+      <select id="study-topic">
+        <option value="">Alle Themen</option>
+        ${uniqueTopics.map(({ subject, topic }) => `<option value="${escapeHtml(topic.id)}" ${topic.id === selectedTopicId ? "selected" : ""}>${escapeHtml(subject.name)} · ${escapeHtml(topic.name)}</option>`).join("")}
+      </select>
+    </label>` : ""}
+  </div>`;
 }
 
 function renderLabelsSection() {
@@ -227,6 +359,10 @@ function renderLabelsSection() {
 
 function renderCardsPage() {
   const subject = selectedSubject();
+  const subjectCardIds = new Set(subject?.topics.flatMap((topic) =>
+    topic.cards.map((card) => card.id)
+  ) || []);
+  const selectedInSubject = [...selectedCardIds].filter((id) => subjectCardIds.has(id));
   const subjectControls = `
     <div class="subject-toolbar">
       ${subject
@@ -246,6 +382,9 @@ function renderCardsPage() {
       </div>
       ${topic.cards.length ? topic.cards.map((card) => `
         <div class="card-row">
+          <label class="card-select">
+            <input type="checkbox" data-select-card="${escapeHtml(card.id)}" aria-label="Karte auswählen: ${escapeHtml(card.question || "Bildkarte")}" ${selectedCardIds.has(card.id) ? "checked" : ""}>
+          </label>
           <div class="card-preview">
             <strong>${formatCardText(card.question || (card.questionImage ? "Bildkarte" : "Ohne Frage"))}</strong>
             <span>Phase ${card.phase}/8${card.reverse ? " · Abfrage auch umgedreht" : ""}</span>
@@ -267,6 +406,10 @@ function renderCardsPage() {
     <section class="panel">
       ${subjectControls}
       ${subject ? `
+        <div class="bulk-card-toolbar">
+          <span>${selectedInSubject.length} Karten ausgewählt</span>
+          <button class="button small-button" data-action="bulk-move-card-phase" ${selectedInSubject.length ? "" : "disabled"}>Ausgewählte in Phase verschieben</button>
+        </div>
         <div class="inline-actions" style="margin-top: 15px">
           <button class="button small-button button-quiet" data-action="rename-subject">Fach umbenennen</button>
           <button class="button small-button button-quiet" data-action="delete-subject">Fach löschen</button>
@@ -322,7 +465,7 @@ function showToast(message) {
   toastTimeout = setTimeout(() => toast.classList.remove("visible"), 3200);
 }
 
-function openEditor(title, content, onSave) {
+function openEditor(title, content, onSave, onSaved = () => {}) {
   editorTitle.textContent = title;
   editorFields.innerHTML = content;
   editorError.textContent = "";
@@ -347,6 +490,7 @@ function openEditor(title, content, onSave) {
       showToast(`Speichern fehlgeschlagen: ${error.message || "Unbekannter Fehler"}`);
       return;
     }
+    onSaved();
     dialog.close();
     render();
   };
@@ -394,6 +538,52 @@ function openAddLabel() {
   });
 }
 
+function openCreateCustomQuiz() {
+  if (!data.subjects.length) return showToast("Lege zuerst ein Fach mit Karten an.");
+  const subject = selectedSubject();
+  openEditor("Individuelle Abfrage erstellen", `
+    <label class="field-label">Name der Abfrage
+      <input name="name" type="text" maxlength="80" required placeholder="z. B. Zellbiologie-Prüfung">
+    </label>
+    <label class="field-label">Fach
+      <select name="subjectId" id="custom-quiz-subject">
+        <option value="">Alle Fächer</option>
+        ${subjectOptions(subject?.id)}
+      </select>
+    </label>
+    <label class="field-label">Thema/Kapitel
+      <select name="topicId" id="custom-quiz-topic">${customQuizTopicOptions(subject?.id)}</select>
+    </label>
+    <label class="field-label">Label
+      <select name="labelId">
+        <option value="">Alle Labels</option>
+        ${data.labels.map((label) => `<option value="${escapeHtml(label.id)}">${escapeHtml(label.name)}</option>`).join("")}
+      </select>
+    </label>
+    <label class="checkbox-row"><input type="checkbox" name="resetWrongToPhaseOne">
+      Bei falscher Antwort die Karte in Phase 1 verschieben
+    </label>
+    <p class="field-hint">Standardmäßig bleibt eine falsch beantwortete Karte in ihrer aktuellen Phase.</p>`,
+    async (form) => {
+      const name = form.get("name").trim();
+      if (!name) throw new Error("Bitte gib der Abfrage einen Namen.");
+      const quiz = {
+        id: createId(),
+        name,
+        subjectId: form.get("subjectId") || "",
+        topicId: form.get("topicId") || "",
+        labelId: form.get("labelId") || "",
+        resetWrongToPhaseOne: form.has("resetWrongToPhaseOne"),
+        cardIds: []
+      };
+      quiz.cardIds = allCards()
+        .filter((cardInfo) => customQuizMatches(cardInfo, quiz))
+        .map(({ card }) => card.id);
+      if (!quiz.cardIds.length) throw new Error("Mit diesen Filtern wurden keine Karten gefunden.");
+      data.customQuizzes ||= [];
+      data.customQuizzes.push(quiz);
+    });
+}
 function cardEditorContent(subject, topicId, existing) {
   const topicOptions = subject.topics.map((topic) =>
     `<option value="${escapeHtml(topic.id)}" ${topic.id === topicId ? "selected" : ""}>${escapeHtml(topic.name)}</option>`
@@ -520,6 +710,45 @@ function openCardPhaseEditor(card) {
     });
 }
 
+function openBulkCardPhaseEditor(cards) {
+  const phaseOptions = (selectedPhase) => Array.from({ length: 8 }, (_, index) => {
+    const phase = index + 1;
+    return `<option value="${phase}" ${phase === selectedPhase ? "selected" : ""}>Phase ${phase}</option>`;
+  }).join("");
+  const hasReverse = cards.some(({ card }) => card.reverse);
+  openEditor(`${cards.length} Karten in andere Phase verschieben`, `
+    <label class="field-label">Vorwärts-Abfrage
+      <select name="phase">${phaseOptions(1)}</select>
+    </label>
+    ${hasReverse ? `
+      <label class="field-label">Umgedrehte Abfrage
+        <select name="reversePhase">${phaseOptions(1)}</select>
+      </label>` : ""}
+    <p class="field-hint">Die Fälligkeit wird pro Karte anhand des Intervalls ihres Fachs gesetzt. Phase 1 ist sofort fällig.</p>`,
+    (form) => {
+      const phase = Number(form.get("phase"));
+      const reversePhase = Number(form.get("reversePhase"));
+      if (!Number.isInteger(phase) || phase < 1 || phase > 8 ||
+          (hasReverse && (!Number.isInteger(reversePhase) || reversePhase < 1 || reversePhase > 8))) {
+        throw new Error("Bitte wähle eine gültige Phase.");
+      }
+      const now = Date.now();
+      for (const { subject, card } of cards) {
+        card.phase = phase;
+        card.dueAt = phase === 1 ? now : now + subject.intervalsDays[phase - 1] * 24 * 60 * 60 * 1000;
+        if (card.reverse) {
+          card.reversePhase = reversePhase;
+          card.reverseDueAt = reversePhase === 1
+            ? now
+            : now + subject.intervalsDays[reversePhase - 1] * 24 * 60 * 60 * 1000;
+        }
+      }
+    },
+    () => {
+      for (const { card } of cards) selectedCardIds.delete(card.id);
+    });
+}
+
 function findCard(cardId) {
   for (const { subject, topic, card } of allCards()) {
     if (card.id === cardId) return { subject, topic, card };
@@ -552,6 +781,7 @@ function normalizeAnswer(value) {
 function compareAnswer() {
   const typed = document.querySelector("#typed-answer")?.value || "";
   if (!typed.trim()) return showToast("Schreibe zuerst eine Antwort oder decke die Lösung auf.");
+  typedAnswer = typed;
   const expected = currentStudy.direction === "reverse" ? currentStudy.card.question : currentStudy.card.answer;
   const correct = normalizeAnswer(typed) === normalizeAnswer(expected || "");
   typedComparison = correct
@@ -572,6 +802,7 @@ async function recordAnswer(correct) {
   currentStudy = null;
   answerRevealed = false;
   typedComparison = null;
+  typedAnswer = "";
   try {
     await saveData();
     render();
@@ -865,6 +1096,19 @@ function validateBackup(value) {
     throw new Error("Im Backup sind Labels ungültig.");
   }
   value.labels ||= [];
+  if (value.customQuizzes !== undefined && (!Array.isArray(value.customQuizzes) ||
+      value.customQuizzes.some((quiz) =>
+        typeof quiz.id !== "string" ||
+        typeof quiz.name !== "string" ||
+        typeof quiz.subjectId !== "string" ||
+        typeof quiz.topicId !== "string" ||
+        typeof quiz.labelId !== "string" ||
+        typeof quiz.resetWrongToPhaseOne !== "boolean" ||
+        !Array.isArray(quiz.cardIds) ||
+        quiz.cardIds.some((cardId) => typeof cardId !== "string")))) {
+    throw new Error("Im Backup sind individuelle Abfragen ungültig.");
+  }
+  value.customQuizzes ||= [];
   for (const { card } of value.subjects.flatMap((subject) =>
     subject.topics.flatMap((topic) => topic.cards.map((card) => ({ card })))
   )) card.labels ||= [];
@@ -879,7 +1123,10 @@ function importBackupFile(file) {
       if (!window.confirm("Das Backup ersetzt die aktuell auf diesem Gerät gespeicherten Fächer und Karten. Fortfahren?")) return;
       data = imported;
       selectedSubjectId = data.subjects[0]?.id || null;
+      selectedLabelId = "";
+      selectedTopicId = "";
       currentStudy = null;
+      selectedCardIds.clear();
       await saveData();
       setPage("study");
       showToast("Backup importiert.");
@@ -898,11 +1145,97 @@ async function handleAction(action, target) {
   if (action === "open-add-topic") return openAddTopic();
   if (action === "open-add-label") return openAddLabel();
   if (action === "open-add-card") return openCardEditor(null, target.dataset.topicId);
+  if (action === "create-custom-quiz") return openCreateCustomQuiz();
+  if (action === "start-custom-quiz") {
+    if (!data.customQuizzes.some((quiz) => quiz.id === target.dataset.quizId)) return;
+    activeCustomQuizId = target.dataset.quizId;
+    currentCustomStudy = null;
+    customAnswerRevealed = false;
+    customTypedComparison = null;
+    customTypedAnswer = "";
+    return render();
+  }
+  if (action === "stop-custom-quiz") {
+    activeCustomQuizId = null;
+    currentCustomStudy = null;
+    customAnswerRevealed = false;
+    customTypedComparison = null;
+    customTypedAnswer = "";
+    return render();
+  }
+  if (action === "delete-custom-quiz") {
+    const quiz = data.customQuizzes.find((item) => item.id === target.dataset.quizId);
+    if (!quiz || !window.confirm(`Individuelle Abfrage „${quiz.name}“ löschen?`)) return;
+    data.customQuizzes = data.customQuizzes.filter((item) => item.id !== quiz.id);
+    if (activeCustomQuizId === quiz.id) activeCustomQuizId = null;
+    await saveData();
+    return render();
+  }
+  if (action === "toggle-custom-reset") {
+    const quiz = activeCustomQuiz();
+    if (!quiz) return;
+    quiz.resetWrongToPhaseOne = !quiz.resetWrongToPhaseOne;
+    await saveData();
+    return render();
+  }
+  if (action === "custom-reveal-answer") {
+    customTypedAnswer = document.querySelector("#custom-typed-answer")?.value || "";
+    customAnswerRevealed = true;
+    return render();
+  }
+  if (action === "custom-compare-answer") {
+    const typed = document.querySelector("#custom-typed-answer")?.value || "";
+    if (!typed.trim()) return showToast("Schreibe zuerst eine Antwort oder decke die Lösung auf.");
+    customTypedAnswer = typed;
+    const expected = currentCustomStudy?.card.answer || "";
+    const correct = normalizeAnswer(typed) === normalizeAnswer(expected);
+    customTypedComparison = correct
+      ? "Der Text stimmt genau mit der Musterantwort überein."
+      : "Der Text weicht von der Musterantwort ab.";
+    customAnswerRevealed = true;
+    return render();
+  }
+  if (action === "custom-answer-wrong") {
+    const quiz = activeCustomQuiz();
+    if (!quiz || !currentCustomStudy) return;
+    if (quiz.resetWrongToPhaseOne) {
+      currentCustomStudy.card.phase = 1;
+      currentCustomStudy.card.dueAt = Date.now();
+      if (currentCustomStudy.card.reverse) {
+        currentCustomStudy.card.reversePhase = 1;
+        currentCustomStudy.card.reverseDueAt = Date.now();
+      }
+    }
+    customAnswerRevealed = false;
+    customTypedComparison = null;
+    customTypedAnswer = "";
+    await saveData();
+    return render();
+  }
+  if (action === "custom-answer-correct") {
+    const quiz = activeCustomQuiz();
+    if (!quiz || !currentCustomStudy) return;
+    quiz.cardIds = quiz.cardIds.filter((id) => id !== currentCustomStudy.card.id);
+    currentCustomStudy = null;
+    customAnswerRevealed = false;
+    customTypedComparison = null;
+    customTypedAnswer = "";
+    if (!quiz.cardIds.length) {
+      data.customQuizzes = data.customQuizzes.filter((item) => item.id !== quiz.id);
+      activeCustomQuizId = null;
+      await saveData();
+      showToast(`Abfrage „${quiz.name}“ abgeschlossen und gelöscht.`);
+      return render();
+    }
+    await saveData();
+    return render();
+  }
   if (action === "close-dialog") return dialog.close();
   if (action === "export-backup") return exportBackup();
   if (action === "import-backup") return backupInput.click();
   if (action === "import-csv") return csvInput.click();
   if (action === "reveal-answer") {
+    typedAnswer = document.querySelector("#typed-answer")?.value || "";
     answerRevealed = true;
     return render();
   }
@@ -929,15 +1262,30 @@ async function handleAction(action, target) {
     const found = findCard(target.dataset.cardId);
     if (found) return openCardPhaseEditor(found.card);
   }
+  if (action === "bulk-move-card-phase") {
+    const cards = [...selectedCardIds].map(findCard).filter(Boolean);
+    if (!cards.length) return showToast("Wähle zuerst mindestens eine Karte aus.");
+    return openBulkCardPhaseEditor(cards);
+  }
   if (action === "delete-card") {
     const found = findCard(target.dataset.cardId);
     if (!found || !window.confirm("Diese Karte wirklich löschen?")) return;
     found.topic.cards = found.topic.cards.filter((card) => card.id !== found.card.id);
+    selectedCardIds.delete(found.card.id);
+    for (const quiz of data.customQuizzes) {
+      quiz.cardIds = quiz.cardIds.filter((id) => id !== found.card.id);
+    }
   }
   if (action === "delete-topic") {
     const subject = selectedSubject();
     const topic = subject?.topics.find((item) => item.id === target.dataset.topicId);
     if (!topic || !window.confirm(`Thema „${topic.name}“ und alle Karten darin löschen?`)) return;
+    const deletedCardIds = new Set(topic.cards.map((card) => card.id));
+    if (selectedTopicId === topic.id) selectedTopicId = "";
+    for (const id of deletedCardIds) selectedCardIds.delete(id);
+    for (const quiz of data.customQuizzes) {
+      quiz.cardIds = quiz.cardIds.filter((id) => !deletedCardIds.has(id));
+    }
     subject.topics = subject.topics.filter((item) => item.id !== topic.id);
   }
   if (action === "rename-subject") {
@@ -956,6 +1304,12 @@ async function handleAction(action, target) {
   if (action === "delete-subject") {
     const subject = selectedSubject();
     if (!subject || !window.confirm(`Fach „${subject.name}“ und alle Themen und Karten löschen?`)) return;
+    const deletedCardIds = new Set(subject.topics.flatMap((topic) => topic.cards.map((card) => card.id)));
+    if (subject.topics.some((topic) => topic.id === selectedTopicId)) selectedTopicId = "";
+    for (const id of deletedCardIds) selectedCardIds.delete(id);
+    for (const quiz of data.customQuizzes) {
+      quiz.cardIds = quiz.cardIds.filter((id) => !deletedCardIds.has(id));
+    }
     data.subjects = data.subjects.filter((item) => item.id !== subject.id);
     selectedSubjectId = data.subjects[0]?.id || null;
   }
@@ -995,14 +1349,33 @@ document.addEventListener("click", (event) => {
 });
 
 document.addEventListener("change", (event) => {
+  if (event.target.id === "custom-quiz-subject") {
+    const topicSelect = document.querySelector("#custom-quiz-topic");
+    if (topicSelect) topicSelect.innerHTML = customQuizTopicOptions(event.target.value);
+  }
   if (event.target.id === "study-label") {
     selectedLabelId = event.target.value;
     currentStudy = null;
     render();
+  } else if (event.target.id === "study-topic") {
+    selectedTopicId = event.target.value;
+    currentStudy = null;
+    render();
+  } else if (event.target.matches("[data-select-card]")) {
+    const cardId = event.target.dataset.selectCard;
+    if (event.target.checked) selectedCardIds.add(cardId);
+    else selectedCardIds.delete(cardId);
+    render();
   } else if (event.target.id === "card-subject" || event.target.id === "settings-subject") {
     selectedSubjectId = event.target.value;
+    if (event.target.id === "card-subject") selectedCardIds.clear();
     render();
   }
+});
+
+document.addEventListener("input", (event) => {
+  if (event.target.id === "typed-answer") typedAnswer = event.target.value;
+  else if (event.target.id === "custom-typed-answer") customTypedAnswer = event.target.value;
 });
 
 backupInput.addEventListener("change", () => {
@@ -1024,6 +1397,12 @@ async function initialize() {
     data = await readStoredData() || emptyData();
     if (!Array.isArray(data.subjects)) throw new Error("Die lokalen Daten sind beschädigt.");
     data.labels ||= [];
+    data.customQuizzes ||= [];
+    const existingCardIds = new Set(allCards().map(({ card }) => card.id));
+    data.customQuizzes.forEach((quiz) => {
+      quiz.cardIds = (quiz.cardIds || []).filter((cardId) => existingCardIds.has(cardId));
+    });
+    data.customQuizzes = data.customQuizzes.filter((quiz) => quiz.cardIds.length);
     if (!data.labels.some((label) => label.id === selectedLabelId)) selectedLabelId = "";
     for (const { card } of allCards()) card.labels ||= [];
     selectedSubjectId = data.subjects[0]?.id || null;
@@ -1039,7 +1418,7 @@ async function initialize() {
         sessionStorage.setItem(reloadKey, "1");
         window.location.reload();
       });
-      navigator.serviceWorker.register("./sw.js?v=9", { updateViaCache: "none" }).then((registration) => {
+      navigator.serviceWorker.register("./sw.js?v=11", { updateViaCache: "none" }).then((registration) => {
         registration.update();
       }).catch((error) => {
         console.error("Service Worker konnte nicht registriert werden:", error);
