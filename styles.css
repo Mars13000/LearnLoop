@@ -141,12 +141,30 @@ h3 { margin-bottom: 8px; font-size: 16px; }
   line-height: 1.4;
 }
 
+.card-side.card-text-medium {
+  font-size: clamp(20px, 3.2vw, 29px);
+  line-height: 1.35;
+}
+
+.card-side.card-text-long {
+  font-size: clamp(17px, 2.6vw, 24px);
+  line-height: 1.3;
+}
+
 .card-side.answer-side {
   margin-top: 26px;
   border-top: 1px solid var(--line);
   padding-top: 25px;
   font-size: clamp(19px, 3vw, 27px);
   font-weight: 500;
+}
+
+.card-side.answer-side.card-text-medium {
+  font-size: clamp(18px, 2.8vw, 24px);
+}
+
+.card-side.answer-side.card-text-long {
+  font-size: clamp(16px, 2.4vw, 21px);
 }
 
 .card-image {
@@ -219,7 +237,21 @@ input:focus, textarea:focus, select:focus { outline: 2px solid #9ab9a3; outline-
   font-size: 12px;
   font-weight: 650;
 }
-.label-item { display: inline-flex; align-items: center; gap: 5px; }
+.label-chip-with-delete { gap: 5px; padding-right: 5px; }
+.label-delete {
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  color: var(--muted);
+  background: rgb(47 101 76 / 8%);
+  font-size: 15px;
+  line-height: 1;
+}
+.label-delete:hover { color: white; background: var(--red); }
 .label-fieldset { display: grid; gap: 9px; border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
 .label-fieldset legend { padding: 0 5px; color: var(--muted); font-size: 14px; }
 .topic-block { margin-top: 16px; padding: 20px; box-shadow: none; }

@@ -21,6 +21,7 @@ Dann `http://localhost:8000` im Browser öffnen. Service Worker und Installierba
 - Acht einstellbare Phasenintervalle pro Fach (Vorgabe: 1, 2, 4, 7, 14, 30, 60, 120 Tage)
 - Richtige Antwort: eine Phase weiter; falsche Antwort: Phase 1
 - Fachübergreifende Labels: Ein Label kann Karten aus verschiedenen Fächern markieren und beim Lernen als gemeinsamer Abfragestapel gefiltert werden
+- Karten lassen sich im Kartenbereich über „Phase ändern“ manuell in eine beliebige Phase zwischen 1 und 8 verschieben
 - CSV-Import mit `subject,topic,question,answer,reverse,labels` (alternativ deutsche Überschriften); mehrere Labels pro Karte mit `|` trennen
 - ZIP-Import für Karten mit Bildern: ZIP mit einer CSV-Datei und den Bilddateien auswählen. Optional `questionImage,answerImage` (oder deutsche Bildspalten) verwenden und darin die Dateinamen angeben
 - JSON-Backup enthält auch Bilder und Lernstände; Import ersetzt den lokalen Datenbestand nach Bestätigung
@@ -46,7 +47,9 @@ Jede Karte braucht auf der Frage- und auf der Antwortseite mindestens einen Text
 
 Die CSV-Datei muss UTF-8 kodiert sein. Kommas oder Semikolons werden automatisch als mögliche Trennzeichen erkannt. Enthält ein Feld selbst Kommas oder Zeilenumbrüche, muss die gesamte Zellangabe mit Anführungszeichen eingeschlossen werden. In Anführungszeichen werden doppelte Anführungszeichen als ein normales Anführungszeichen geschrieben, zum Beispiel `"Ein ""wichtiger"" Begriff"`.
 
-Kartentexte werden als reiner Text dargestellt. **Markdown wird nicht ausgewertet** und HTML wird nicht ausgeführt. Zeichen wie `**`, `_` und `<b>` werden als Text angezeigt. Zeilenumbrüche bleiben in der Karte erhalten. Schreibe HTML daher nicht für Formatierungen; verwende stattdessen Zeilenumbrüche in der CSV-Zelle.
+Kartentexte unterstützen eine kleine, sichere Formatierung. Verwende `**fett**` oder `__fett__` für Fett, `*kursiv*` oder `_kursiv_` für Kursiv und `***fett kursiv***` beziehungsweise `___fett kursiv___` für beides. HTML wird nicht ausgeführt. Andere Zeichen wie `<b>` werden als Text angezeigt. Zeilenumbrüche bleiben in der Karte erhalten.
+
+Bei längeren Kartentexten wird die Schriftgröße automatisch verkleinert, damit die Karte übersichtlich bleibt.
 
 ### Beispiel für eine reine CSV-Datei
 

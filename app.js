@@ -69,6 +69,23 @@ function escapeHtml(value = "") {
   })[character]);
 }
 
+function formatCardText(value = "") {
+  return escapeHtml(value)
+    .replace(/\*\*\*([^*]+?)\*\*\*/gs, "<strong><em>$1</em></strong>")
+    .replace(/___([^_]+?)___/gs, "<strong><em>$1</em></strong>")
+    .replace(/\*\*([^*]+?)\*\*/gs, "<strong>$1</strong>")
+    .replace(/__([^_]+?)__/gs, "<strong>$1</strong>")
+    .replace(/\*([^*\n]+?)\*/g, "<em>$1</em>")
+    .replace(/(^|[^A-Za-z0-9])_([^_\n]+?)_(?![A-Za-z0-9])/g, "$1<em>$2</em>");
+}
+
+function cardTextSizeClass(value = "") {
+  const length = String(value).length;
+  if (length > 240) return " card-text-long";
+  if (length > 100) return " card-text-medium";
+  return "";
+}
+
 function allCards() {
   return data.subjects.flatMap((subject) =>
     subject.topics.flatMap((topic) =>
@@ -163,10 +180,10 @@ function renderStudyPage() {
         <span>${escapeHtml(subject.name)} · ${escapeHtml(topic.name)}${direction === "reverse" ? " · umgedreht" : ""}</span>
         <span class="phase-pill">Phase ${phase} von 8</span>
       </div>
-      <div class="card-side">${escapeHtml(question || "")}${questionImage ? `<img class="card-image" src="${questionImage}" alt="Bild auf der Frageseite">` : ""}</div>
+      <div class="card-side${cardTextSizeClass(question)}">${formatCardText(question || "")}${questionImage ? `<img class="card-image" src="${questionImage}" alt="Bild auf der Frageseite">` : ""}</div>
       ${(card.labels || []).length ? `<div class="label-list">${card.labels.map((id) => data.labels.find((label) => label.id === id)).filter(Boolean).map((label) => `<span class="label-chip">${escapeHtml(label.name)}</span>`).join("")}</div>` : ""}
       ${answerRevealed ? `
-        <div class="card-side answer-side">${escapeHtml(answer || "")}${answerImage ? `<img class="card-image" src="${answerImage}" alt="Bild auf der Antwortseite">` : ""}</div>
+        <div class="card-side answer-side${cardTextSizeClass(answer)}">${formatCardText(answer || "")}${answerImage ? `<img class="card-image" src="${answerImage}" alt="Bild auf der Antwortseite">` : ""}</div>
         ${typedComparison ? `<p class="check-result">${typedComparison}</p>` : ""}
         <div class="assessment-actions">
           <button class="button button-danger" data-action="answer-wrong">Nicht gewusst</button>
@@ -202,8 +219,8 @@ function renderLabelsSection() {
         <button class="button button-primary" data-action="open-add-label">Label hinzufügen</button>
       </div>
       ${data.labels.length ? `<div class="label-list">${data.labels.map((label) => `
-        <span class="label-item"><span class="label-chip">${escapeHtml(label.name)}</span>
-          <button class="button small-button" data-action="delete-label" data-label-id="${escapeHtml(label.id)}" aria-label="Label ${escapeHtml(label.name)} löschen">Löschen</button>
+        <span class="label-chip label-chip-with-delete">${escapeHtml(label.name)}
+          <button class="label-delete" type="button" data-action="delete-label" data-label-id="${escapeHtml(label.id)}" aria-label="Label ${escapeHtml(label.name)} löschen" title="Label löschen">×</button>
         </span>`).join("")}</div>` : '<p class="muted">Noch keine Labels angelegt.</p>'}
     </section>`;
 }
@@ -230,12 +247,13 @@ function renderCardsPage() {
       ${topic.cards.length ? topic.cards.map((card) => `
         <div class="card-row">
           <div class="card-preview">
-            <strong>${escapeHtml(card.question || (card.questionImage ? "Bildkarte" : "Ohne Frage"))}</strong>
+            <strong>${formatCardText(card.question || (card.questionImage ? "Bildkarte" : "Ohne Frage"))}</strong>
             <span>Phase ${card.phase}/8${card.reverse ? " · Abfrage auch umgedreht" : ""}</span>
             ${(card.labels || []).length ? `<div class="label-list">${card.labels.map((id) => data.labels.find((label) => label.id === id)).filter(Boolean).map((label) => `<span class="label-chip">${escapeHtml(label.name)}</span>`).join("")}</div>` : ""}
           </div>
           <div class="card-row-actions">
             <button class="button small-button" data-action="edit-card" data-card-id="${escapeHtml(card.id)}">Bearbeiten</button>
+            <button class="button small-button" data-action="move-card-phase" data-card-id="${escapeHtml(card.id)}">Phase ändern</button>
             <button class="button small-button button-quiet" data-action="delete-card" data-card-id="${escapeHtml(card.id)}">Löschen</button>
           </div>
         </div>`).join("") : '<p class="muted">Noch keine Karten in diesem Thema.</p>'}
@@ -289,7 +307,7 @@ function renderSettingsPage() {
         <button class="button" data-action="import-backup">Backup importieren</button>
         <button class="button" data-action="import-csv">CSV/ZIP importieren</button>
       </div>
-      <p class="field-hint">CSV-Spalten: <code>subject,topic,question,answer,reverse,labels</code>, optional <code>questionImage,answerImage</code>. Labels trennst du mit |. Die Überschriften dürfen auch auf Deutsch lauten. Für Bilder wähle eine ZIP-Datei mit der CSV und den Bilddateien; die Bildspalten enthalten die Dateinamen.</p>
+      <p class="field-hint">CSV-Spalten: <code>subject,topic,question,answer,reverse,labels</code>, optional <code>questionImage,answerImage</code>. Labels trennst du mit |. Die Überschriften dürfen auch auf Deutsch lauten. Für Fett und Kursiv verwende <code>**fett**</code> und <code>*kursiv*</code>. Für Bilder wähle eine ZIP-Datei mit der CSV und den Bilddateien; die Bildspalten enthalten die Dateinamen.</p>
     </section>
     <section class="panel">
       <h2>Offline und Datenschutz</h2>
@@ -460,6 +478,45 @@ async function openCardEditor(existingCard = null, initialTopicId = null) {
         card.reverseDueAt = now;
       }
       if (!existingCard) targetTopic.cards.push(card);
+    });
+}
+
+function openCardPhaseEditor(card) {
+  const subject = selectedSubject();
+  if (!subject) return;
+  const phaseOptions = (selectedPhase) => Array.from({ length: 8 }, (_, index) => {
+    const phase = index + 1;
+    return `<option value="${phase}" ${phase === selectedPhase ? "selected" : ""}>Phase ${phase}</option>`;
+  }).join("");
+
+  openEditor("Karte in andere Phase verschieben", `
+    <label class="field-label">Vorwärts-Abfrage
+      <select name="phase">${phaseOptions(card.phase || 1)}</select>
+    </label>
+    ${card.reverse ? `
+      <label class="field-label">Umgedrehte Abfrage
+        <select name="reversePhase">${phaseOptions(card.reversePhase || 1)}</select>
+      </label>` : ""}
+    <p class="field-hint">Neue Phasen erhalten das eingestellte Intervall des ausgewählten Fachs. Phase 1 ist sofort fällig.</p>`,
+    (form) => {
+      const now = Date.now();
+      const phase = Number(form.get("phase"));
+      if (!Number.isInteger(phase) || phase < 1 || phase > 8) {
+        throw new Error("Bitte wähle eine gültige Phase.");
+      }
+      card.phase = phase;
+      card.dueAt = phase === 1 ? now : now + subject.intervalsDays[phase - 1] * 24 * 60 * 60 * 1000;
+
+      if (card.reverse) {
+        const reversePhase = Number(form.get("reversePhase"));
+        if (!Number.isInteger(reversePhase) || reversePhase < 1 || reversePhase > 8) {
+          throw new Error("Bitte wähle eine gültige Phase.");
+        }
+        card.reversePhase = reversePhase;
+        card.reverseDueAt = reversePhase === 1
+          ? now
+          : now + subject.intervalsDays[reversePhase - 1] * 24 * 60 * 60 * 1000;
+      }
     });
 }
 
@@ -867,6 +924,10 @@ async function handleAction(action, target) {
   if (action === "edit-card") {
     const found = findCard(target.dataset.cardId);
     if (found) return openCardEditor(found.card);
+  }
+  if (action === "move-card-phase") {
+    const found = findCard(target.dataset.cardId);
+    if (found) return openCardPhaseEditor(found.card);
   }
   if (action === "delete-card") {
     const found = findCard(target.dataset.cardId);
