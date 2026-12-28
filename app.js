@@ -252,7 +252,7 @@ function renderCardsPage() {
         <div class="inline-actions" style="margin-top: 15px">
           <button class="button small-button button-quiet" data-action="rename-subject">Fach umbenennen</button>
           <button class="button small-button button-quiet" data-action="delete-subject">Fach löschen</button>
-          <button class="button small-button" data-action="import-csv">CSV importieren</button>
+          <button class="button small-button" data-action="import-csv">CSV/ZIP importieren</button>
         </div>
         ${topicContent || '<p class="muted" style="margin-top:20px">Noch keine Themen angelegt. Füge ein Thema hinzu, um Karten zu erstellen.</p>'}`
         : '<p class="muted" style="margin-top:20px">Füge zuerst ein Fach hinzu.</p>'}
@@ -287,9 +287,9 @@ function renderSettingsPage() {
       <div class="toolbar">
         <button class="button" data-action="export-backup">Backup exportieren</button>
         <button class="button" data-action="import-backup">Backup importieren</button>
-        <button class="button" data-action="import-csv">CSV importieren</button>
+        <button class="button" data-action="import-csv">CSV/ZIP importieren</button>
       </div>
-      <p class="field-hint">CSV-Spalten: <code>subject,topic,question,answer,reverse,labels</code>. Labels sind optional; trenne mehrere Labels mit |. Die Überschriften dürfen auch auf Deutsch lauten. Bilder fügst du direkt auf der Karte hinzu.</p>
+      <p class="field-hint">CSV-Spalten: <code>subject,topic,question,answer,reverse,labels</code>, optional <code>questionImage,answerImage</code>. Labels trennst du mit |. Die Überschriften dürfen auch auf Deutsch lauten. Für Bilder wähle eine ZIP-Datei mit der CSV und den Bilddateien; die Bildspalten enthalten die Dateinamen.</p>
     </section>
     <section class="panel">
       <h2>Offline und Datenschutz</h2>
@@ -560,35 +560,178 @@ function parseCsv(text) {
   const aliases = {
     subject: ["subject", "fach"], topic: ["topic", "thema", "kapitel"],
     question: ["question", "frage", "vorderseite"], answer: ["answer", "antwort", "rückseite", "rueckseite"],
+    questionImage: ["questionimage", "fragebild", "vorderseitebild", "frage_bild"],
+    answerImage: ["answerimage", "antwortbild", "rückseitebild", "rueckseitebild", "antwort_bild"],
     reverse: ["reverse", "umgedreht", "vertauschen"], labels: ["labels", "label", "tags", "etiketten"]
   };
   const columns = Object.fromEntries(Object.entries(aliases).map(([key, names]) =>
     [key, headers.findIndex((header) => names.includes(header))]
   ));
-  for (const required of ["subject", "topic", "question", "answer"]) {
+  for (const required of ["subject", "topic"]) {
     if (columns[required] < 0) throw new Error(`CSV-Spalte „${required}“ fehlt.`);
   }
   return rows.slice(1).map((cells, index) => {
     const get = (column) => column < 0 ? "" : (cells[column] || "").trim();
     const question = get(columns.question);
     const answer = get(columns.answer);
-    if (!get(columns.subject) || !get(columns.topic) || !question || !answer) {
-      throw new Error(`In CSV-Zeile ${index + 2} fehlen Fach, Thema, Frage oder Antwort.`);
+    const questionImage = get(columns.questionImage);
+    const answerImage = get(columns.answerImage);
+    if (!get(columns.subject) || !get(columns.topic) || (!question && !questionImage) || (!answer && !answerImage)) {
+      throw new Error(`In CSV-Zeile ${index + 2} brauchen Frage und Antwort jeweils Text oder ein Bild.`);
     }
     return {
       subject: get(columns.subject), topic: get(columns.topic), question, answer,
+      questionImage, answerImage,
       reverse: ["true", "1", "yes", "ja", "x"].includes(get(columns.reverse).toLocaleLowerCase("de")),
       labels: get(columns.labels).split("|").map((label) => label.trim()).filter(Boolean)
     };
   });
 }
 
+function normalizeZipPath(value) {
+  return value.replace(/\\/g, "/").replace(/^\.?\//, "").replace(/^\/+/, "").toLocaleLowerCase("de");
+}
+
+async function readZipEntries(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  let eocdOffset = -1;
+  for (let offset = bytes.length - 22; offset >= Math.max(0, bytes.length - 65557); offset -= 1) {
+    if (view.getUint32(offset, true) === 0x06054b50) {
+      eocdOffset = offset;
+      break;
+    }
+  }
+  if (eocdOffset < 0) throw new Error("Keine gültige ZIP-Datei.");
+
+  const entryCount = view.getUint16(eocdOffset + 10, true);
+  let centralOffset = view.getUint32(eocdOffset + 16, true);
+  const entries = [];
+  const decoder = new TextDecoder();
+
+  for (let index = 0; index < entryCount; index += 1) {
+    if (view.getUint32(centralOffset, true) !== 0x02014b50) throw new Error("Ungültiger ZIP-Inhalt.");
+    const method = view.getUint16(centralOffset + 10, true);
+    const compressedSize = view.getUint32(centralOffset + 20, true);
+    const uncompressedSize = view.getUint32(centralOffset + 24, true);
+    const nameLength = view.getUint16(centralOffset + 28, true);
+    const extraLength = view.getUint16(centralOffset + 30, true);
+    const commentLength = view.getUint16(centralOffset + 32, true);
+    const flag = view.getUint16(centralOffset + 8, true);
+    const localOffset = view.getUint32(centralOffset + 42, true);
+    const nameBytes = bytes.slice(centralOffset + 46, centralOffset + 46 + nameLength);
+    const name = (flag & 0x800) ? decoder.decode(nameBytes) : decoder.decode(nameBytes);
+    centralOffset += 46 + nameLength + extraLength + commentLength;
+
+    if (name.endsWith("/")) continue;
+    const localNameLength = view.getUint16(localOffset + 26, true);
+    const localExtraLength = view.getUint16(localOffset + 28, true);
+    const dataOffset = localOffset + 30 + localNameLength + localExtraLength;
+    let data = bytes.slice(dataOffset, dataOffset + compressedSize);
+
+    if (method === 8) {
+      if (!("DecompressionStream" in globalThis)) {
+        throw new Error("ZIP-Kompression wird von diesem Browser nicht unterstützt.");
+      }
+      const decompressed = await new Response(
+        new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))
+      ).arrayBuffer();
+      data = new Uint8Array(decompressed);
+      if (data.length !== uncompressedSize) throw new Error(`Die Datei „${name}“ konnte nicht entpackt werden.`);
+    } else if (method !== 0) {
+      throw new Error(`Die ZIP-Datei verwendet eine nicht unterstützte Kompression für „${name}“.`);
+    }
+    entries.push({ name, data });
+  }
+  return entries;
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error("Das Bild konnte nicht gelesen werden."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function mimeForImageName(name) {
+  const extension = name.split(".").pop()?.toLocaleLowerCase("de");
+  return { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml" }[extension] || "application/octet-stream";
+}
+
+async function importZipFile(file) {
+  try {
+    const entries = await readZipEntries(await file.arrayBuffer());
+    const csvEntry = entries.find((entry) => normalizeZipPath(entry.name).endsWith(".csv"));
+    if (!csvEntry) throw new Error("Die ZIP-Datei enthält keine CSV-Datei.");
+
+    const imported = parseCsv(new TextDecoder().decode(csvEntry.data));
+    const imageEntries = new Map(entries
+      .filter((entry) => mimeForImageName(entry.name) !== "application/octet-stream")
+      .map((entry) => [normalizeZipPath(entry.name), entry]));
+
+    const resolveImage = async (value) => {
+      if (!value) return null;
+      const normalized = normalizeZipPath(value);
+      let entry = imageEntries.get(normalized);
+      if (!entry) {
+        entry = [...imageEntries.entries()].find(([name]) => name.split("/").pop() === normalized.split("/").pop())?.[1];
+      }
+      if (!entry) throw new Error(`Bild „${value}“ wurde nicht in der ZIP-Datei gefunden.`);
+      return blobToDataUrl(new Blob([entry.data], { type: mimeForImageName(entry.name) }));
+    };
+
+    for (const item of imported) {
+      const labelIds = item.labels.map((name) => {
+        let label = data.labels.find((value) => value.name.toLocaleLowerCase("de") === name.toLocaleLowerCase("de"));
+        if (!label) {
+          label = { id: createId(), name };
+          data.labels.push(label);
+        }
+        return label.id;
+      });
+      let subject = data.subjects.find((value) => value.name.toLocaleLowerCase("de") === item.subject.toLocaleLowerCase("de"));
+      if (!subject) {
+        subject = { id: createId(), name: item.subject, intervalsDays: [...DEFAULT_INTERVALS], topics: [] };
+        data.subjects.push(subject);
+      }
+      let topic = subject.topics.find((value) => value.name.toLocaleLowerCase("de") === item.topic.toLocaleLowerCase("de"));
+      if (!topic) {
+        topic = { id: createId(), name: item.topic, cards: [] };
+        subject.topics.push(topic);
+      }
+      const now = Date.now();
+      topic.cards.push({
+        id: createId(), question: item.question, answer: item.answer,
+        labels: labelIds,
+        questionImage: await resolveImage(item.questionImage),
+        answerImage: await resolveImage(item.answerImage),
+        reverse: item.reverse,
+        phase: 1, dueAt: now, reversePhase: 1, reverseDueAt: now
+      });
+      selectedSubjectId = subject.id;
+    }
+    await saveData();
+    setPage("cards");
+    showToast(`${imported.length} Karten importiert.`);
+  } catch (error) {
+    showToast(`ZIP-Import fehlgeschlagen: ${error.message}`);
+  } finally {
+    csvInput.value = "";
+  }
+}
+
 function importCsvFile(file) {
+  if (/\.zip$/i.test(file.name)) return importZipFile(file);
   const reader = new FileReader();
   reader.onload = async () => {
     try {
       const imported = parseCsv(String(reader.result || ""));
       for (const item of imported) {
+        if (item.questionImage || item.answerImage) {
+          throw new Error("Bilder werden nur aus einer ZIP-Datei importiert.");
+        }
         const labelIds = item.labels.map((name) => {
           let label = data.labels.find((value) => value.name.toLocaleLowerCase("de") === name.toLocaleLowerCase("de"));
           if (!label) {

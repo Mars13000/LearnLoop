@@ -22,22 +22,24 @@ Dann `http://localhost:8000` im Browser öffnen. Service Worker und Installierba
 - Richtige Antwort: eine Phase weiter; falsche Antwort: Phase 1
 - Fachübergreifende Labels: Ein Label kann Karten aus verschiedenen Fächern markieren und beim Lernen als gemeinsamer Abfragestapel gefiltert werden
 - CSV-Import mit `subject,topic,question,answer,reverse,labels` (alternativ deutsche Überschriften); mehrere Labels pro Karte mit `|` trennen
+- ZIP-Import für Karten mit Bildern: ZIP mit einer CSV-Datei und den Bilddateien auswählen. Optional `questionImage,answerImage` (oder deutsche Bildspalten) verwenden und darin die Dateinamen angeben
 - JSON-Backup enthält auch Bilder und Lernstände; Import ersetzt den lokalen Datenbestand nach Bestätigung
+
+Beispiel für eine Karten-ZIP:
+
+```csv
+subject,topic,question,answer,reverse,labels,questionImage,answerImage
+Biologie,Zellen,Welche Zellstruktur ist abgebildet?,Mitochondrium,false,Biologie|Klausur,zelle.png,mitochondrium.png
+```
+
+Die Dateien `zelle.png` und `mitochondrium.png` liegen zusätzlich in der ZIP-Datei. Die Spalten `questionImage` und `answerImage` sind optional.
 
 ## Kostenlos mit GitHub Pages auf dem iPhone einrichten
 
 GitHub Pages stellt diese statische App kostenlos unter einer `github.io`-Adresse bereit. Es ist kein Serverprogramm und keine Apple-Developer-Lizenz erforderlich. Damit GitHub Pages auf dem kostenlosen Tarif verfügbar ist, wähle beim Erstellen des Repositorys **Public**. Der App-Quellcode wird dadurch öffentlich sichtbar. Deine Fächer, Karten, Bilder und Lernstände werden nicht ins Repository geladen: Sie bleiben lokal im Browser.
 
-### 1. Dateien zu GitHub hochladen
 
-1. Melde dich auf [github.com](https://github.com) an oder erstelle ein kostenloses Konto.
-2. Klicke auf **New repository** (oder **+ → New repository**).
-3. Vergib einen Namen, zum Beispiel `karteikarten-trainer`, wähle **Public** und klicke **Create repository**.
-4. Im neuen Repository: **Add file → Upload files**.
-5. Lade die Projektdateien und Ordner hoch. Wichtig: `index.html` muss direkt im Hauptordner des Repositorys liegen, nicht in einem zusätzlichen Unterordner. Lade keine exportierten JSON-Backups oder privaten Lerninhalte hoch.
-6. Klicke **Commit changes**.
-
-### 2. GitHub Pages einschalten
+### 1. GitHub Pages einschalten
 
 1. Öffne im Repository **Settings → Pages**.
 2. Bei **Build and deployment** wähle **Deploy from a branch**.
@@ -45,7 +47,7 @@ GitHub Pages stellt diese statische App kostenlos unter einer `github.io`-Adress
 4. Warte kurz und lade die Pages-Einstellungsseite erneut. GitHub zeigt dort die veröffentlichte Adresse an. Sie sieht üblicherweise so aus: `https://DEIN-BENUTZERNAME.github.io/karteikarten-trainer/`.
 5. Öffne genau diese Adresse einmal online in Safari auf dem iPhone und warte, bis die Seite vollständig geladen ist. Dieser erste Besuch lädt die App für die Offline-Nutzung.
 
-### 3. Zum iPhone-Home-Bildschirm hinzufügen
+### 2. Zum iPhone-Home-Bildschirm hinzufügen
 
 1. Öffne die veröffentlichte Adresse in **Safari** (nicht in einem eingebetteten Browser einer anderen App).
 2. Tippe auf **Teilen** (das Quadrat mit dem Pfeil nach oben). Falls nötig, scrolle im Menü nach unten.
