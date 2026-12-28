@@ -363,6 +363,7 @@ function renderCardsPage() {
     topic.cards.map((card) => card.id)
   ) || []);
   const selectedInSubject = [...selectedCardIds].filter((id) => subjectCardIds.has(id));
+  const allSubjectCardsSelected = subjectCardIds.size > 0 && selectedInSubject.length === subjectCardIds.size;
   const subjectControls = `
     <div class="subject-toolbar">
       ${subject
@@ -408,6 +409,9 @@ function renderCardsPage() {
       ${subject ? `
         <div class="bulk-card-toolbar">
           <span>${selectedInSubject.length} Karten ausgewählt</span>
+          <button class="button small-button" data-action="toggle-select-subject-cards" ${subjectCardIds.size ? "" : "disabled"}>
+            ${allSubjectCardsSelected ? "Auswahl aufheben" : "Alle Karten dieses Fachs markieren"}
+          </button>
           <button class="button small-button" data-action="bulk-move-card-phase" ${selectedInSubject.length ? "" : "disabled"}>Ausgewählte in Phase verschieben</button>
         </div>
         <div class="inline-actions" style="margin-top: 15px">
@@ -1267,6 +1271,17 @@ async function handleAction(action, target) {
     if (!cards.length) return showToast("Wähle zuerst mindestens eine Karte aus.");
     return openBulkCardPhaseEditor(cards);
   }
+  if (action === "toggle-select-subject-cards") {
+    const subject = selectedSubject();
+    if (!subject) return;
+    const cards = subject.topics.flatMap((topic) => topic.cards);
+    const allSelected = cards.length > 0 && cards.every((card) => selectedCardIds.has(card.id));
+    for (const card of cards) {
+      if (allSelected) selectedCardIds.delete(card.id);
+      else selectedCardIds.add(card.id);
+    }
+    return render();
+  }
   if (action === "delete-card") {
     const found = findCard(target.dataset.cardId);
     if (!found || !window.confirm("Diese Karte wirklich löschen?")) return;
@@ -1418,7 +1433,7 @@ async function initialize() {
         sessionStorage.setItem(reloadKey, "1");
         window.location.reload();
       });
-      navigator.serviceWorker.register("./sw.js?v=11", { updateViaCache: "none" }).then((registration) => {
+      navigator.serviceWorker.register("./sw.js?v=12", { updateViaCache: "none" }).then((registration) => {
         registration.update();
       }).catch((error) => {
         console.error("Service Worker konnte nicht registriert werden:", error);

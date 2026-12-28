@@ -284,13 +284,13 @@ input:focus, textarea:focus, select:focus { outline: 2px solid #9ab9a3; outline-
 .card-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 14px;
   border-top: 1px solid var(--line);
   padding: 14px 0;
 }
 .card-row:first-of-type { margin-top: 10px; }
-.card-preview { min-width: 0; }
+.card-preview { flex: 1; min-width: 0; }
 .card-preview strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card-preview span { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; }
 .card-row-actions { display: flex; gap: 6px; flex-shrink: 0; }
@@ -298,8 +298,9 @@ input:focus, textarea:focus, select:focus { outline: 2px solid #9ab9a3; outline-
 .card-select input { width: 17px; height: 17px; margin: 0; accent-color: var(--green); }
 .bulk-card-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 10px;
   margin: 14px 0 6px;
   color: var(--muted);
