@@ -19,7 +19,7 @@ Dann `http://localhost:8000` im Browser öffnen. Service Worker und Installierba
 - Optional umgedrehte Abfrage mit eigenständigem Lernstand
 - Geschriebene Antwort mit normalisiertem Textvergleich oder Selbsteinschätzung
 - Acht einstellbare Phasenintervalle pro Fach (Vorgabe: 1, 2, 4, 7, 14, 30, 60, 120 Tage)
-- Richtige Antwort: eine Phase weiter; falsche Antwort: Phase 1
+- Richtige Antwort: eine Phase weiter; falsche Antwort: Phase 1 und ans Ende des aktuellen Abfragestapels
 - Fachübergreifende Labels: Ein Label kann Karten aus verschiedenen Fächern markieren und beim Lernen als gemeinsamer Abfragestapel gefiltert werden
 - Die automatische Abfrage kann gleichzeitig nach Label und Thema/Kapitel gefiltert werden
 - Karten lassen sich im Kartenbereich über „Phase ändern“ manuell in eine beliebige Phase zwischen 1 und 8 verschieben

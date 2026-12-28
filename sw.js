@@ -1,4 +1,4 @@
-const APP_VERSION = 12;
+const APP_VERSION = 14;
 const CACHE_NAME = `karteikarten-v${APP_VERSION}`;
 const APP_FILES = ["index.html", "styles.css", "app.js", "manifest.json", "icon.svg"]
   .map((file) => new URL(`${file}?v=${APP_VERSION}`, self.registration.scope).href);

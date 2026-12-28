@@ -22,6 +22,7 @@ let selectedLabelId = "";
 let selectedTopicId = "";
 let selectedCardIds = new Set();
 let currentStudy = null;
+let failedStudyOrder = [];
 let answerRevealed = false;
 let typedComparison = null;
 let typedAnswer = "";
@@ -137,7 +138,17 @@ function dueCards() {
       due.push({ subject, topic, card, direction: "reverse", dueAt: card.reverseDueAt });
     }
   }
-  return due.sort((left, right) => left.dueAt - right.dueAt);
+  const failedOrder = new Map(failedStudyOrder.map((key, index) => [key, index]));
+  return due.sort((left, right) => {
+    const leftOrder = failedOrder.get(`${left.card.id}:${left.direction}`);
+    const rightOrder = failedOrder.get(`${right.card.id}:${right.direction}`);
+    if (leftOrder !== undefined || rightOrder !== undefined) {
+      if (leftOrder === undefined) return -1;
+      if (rightOrder === undefined) return 1;
+      return leftOrder - rightOrder;
+    }
+    return left.dueAt - right.dueAt;
+  });
 }
 
 function customQuizTopicOptions(subjectId, selectedTopicId = "") {
@@ -318,7 +329,7 @@ function renderStudyPage() {
           </div>
         </div>`}
     </article>
-    <p class="queue-note">Richtige Antworten rücken eine Phase weiter. Falsche Antworten starten wieder in Phase 1.</p>`;
+    <p class="queue-note">Richtige Antworten rücken eine Phase weiter. Falsche Antworten bleiben in Phase 1 und kommen ans Ende des Stapels.</p>`;
 }
 
 function studyFilters() {
@@ -799,10 +810,18 @@ async function recordAnswer(correct) {
   const { card, direction, subject } = currentStudy;
   const phaseProperty = direction === "reverse" ? "reversePhase" : "phase";
   const dueProperty = direction === "reverse" ? "reverseDueAt" : "dueAt";
+  const failedKey = `${card.id}:${direction}`;
   const phase = correct ? Math.min(8, card[phaseProperty] + 1) : 1;
-  const intervalDays = subject.intervalsDays[phase - 1];
   card[phaseProperty] = phase;
-  card[dueProperty] = Date.now() + intervalDays * 24 * 60 * 60 * 1000;
+  if (correct) {
+    const intervalDays = subject.intervalsDays[phase - 1];
+    card[dueProperty] = Date.now() + intervalDays * 24 * 60 * 60 * 1000;
+    failedStudyOrder = failedStudyOrder.filter((key) => key !== failedKey);
+  } else {
+    card[dueProperty] = Date.now();
+    failedStudyOrder = failedStudyOrder.filter((key) => key !== failedKey);
+    failedStudyOrder.push(failedKey);
+  }
   currentStudy = null;
   answerRevealed = false;
   typedComparison = null;
@@ -1433,7 +1452,7 @@ async function initialize() {
         sessionStorage.setItem(reloadKey, "1");
         window.location.reload();
       });
-      navigator.serviceWorker.register("./sw.js?v=12", { updateViaCache: "none" }).then((registration) => {
+      navigator.serviceWorker.register("./sw.js?v=14", { updateViaCache: "none" }).then((registration) => {
         registration.update();
       }).catch((error) => {
         console.error("Service Worker konnte nicht registriert werden:", error);
