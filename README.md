@@ -100,7 +100,7 @@ GitHub Pages stellt diese statische App kostenlos unter einer `github.io`-Adress
 
 ### App aktualisieren
 
-Wenn du später geänderte Projektdateien in GitHub hochlädst und **Commit changes** bestätigst, veröffentlicht GitHub Pages die neue Version. Öffne die App auf dem iPhone danach einmal mit Internet. Bei Änderungen an Offline-Dateien erhöhe `APP_VERSION` in `sw.js` und die Versionsnummer in den Datei-Adressen in `index.html` (zum Beispiel von `v=5` zu `v=6`). So lädt die App auch bei einem bereits installierten Service Worker sicher die neuen Dateien statt eine alte zwischengespeicherte Version zu verwenden.
+Wenn du später geänderte Projektdateien in GitHub hochlädst und **Commit changes** bestätigst, veröffentlicht GitHub Pages die neue Version. Der Service Worker prüft bei jedem Laden auf Updates und verwendet für App-Dateien network-first: Neue Dateien werden zuerst aus dem Netz geladen, nur ohne Verbindung wird der Offline-Cache genutzt. Nach einem erfolgreichen Update lädt die installierte Seite einmal automatisch neu.
 
 ## Gerätewechsel und Datensicherung
 

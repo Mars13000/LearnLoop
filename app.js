@@ -1030,7 +1030,18 @@ async function initialize() {
     await saveData();
     render();
     if ("serviceWorker" in navigator && location.protocol !== "file:") {
-      navigator.serviceWorker.register("./sw.js").catch((error) => {
+      const reloadKey = "learnloop-sw-reloaded";
+      sessionStorage.removeItem(reloadKey);
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (!hadController) return;
+        if (sessionStorage.getItem(reloadKey)) return;
+        sessionStorage.setItem(reloadKey, "1");
+        window.location.reload();
+      });
+      navigator.serviceWorker.register("./sw.js?v=9", { updateViaCache: "none" }).then((registration) => {
+        registration.update();
+      }).catch((error) => {
         console.error("Service Worker konnte nicht registriert werden:", error);
       });
     }
