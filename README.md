@@ -25,14 +25,53 @@ Dann `http://localhost:8000` im Browser öffnen. Service Worker und Installierba
 - ZIP-Import für Karten mit Bildern: ZIP mit einer CSV-Datei und den Bilddateien auswählen. Optional `questionImage,answerImage` (oder deutsche Bildspalten) verwenden und darin die Dateinamen angeben
 - JSON-Backup enthält auch Bilder und Lernstände; Import ersetzt den lokalen Datenbestand nach Bestätigung
 
-Beispiel für eine Karten-ZIP:
+## Format der Karten-Upload-Datei
+
+Für reine Textkarten wird eine CSV-Datei importiert. Für Karten mit Bildern wird eine ZIP-Datei importiert. Die ZIP-Datei enthält genau eine CSV-Datei und die darin referenzierten Bilddateien.
+
+### CSV-Spalten
+
+| Englischer Name | Deutscher Name | Erforderlich | Bedeutung |
+|---|---|---:|---|
+| `subject` | `fach` | ja | Fach, in dem die Karte angelegt wird |
+| `topic` | `thema` oder `kapitel` | ja | Thema innerhalb des Fachs |
+| `question` | `frage`, `vorderseite` | mindestens eine Seite | Text auf der Frageseite |
+| `answer` | `antwort`, `rückseite` | mindestens eine Seite | Text auf der Antwortseite |
+| `reverse` | `umgedreht` oder `vertauschen` | nein | `true`, `1`, `yes`, `ja` oder `x` aktiviert die umgedrehte Abfrage |
+| `labels` | `label`, `tags` oder `etiketten` | nein | Mehrere Labels werden mit `\|` getrennt |
+| `questionImage` | `fragebild` oder `vorderseitebild` | optional | Dateiname des Bildes auf der Frageseite |
+| `answerImage` | `antwortbild` oder `rückseitebild` | optional | Dateiname des Bildes auf der Antwortseite |
+
+Jede Karte braucht auf der Frage- und auf der Antwortseite mindestens einen Text oder ein Bild. Die Karte wird bei fehlendem Text trotzdem unterstützt, wenn die entsprechende Bildspalte einen gültigen Dateinamen enthält.
+
+Die CSV-Datei muss UTF-8 kodiert sein. Kommas oder Semikolons werden automatisch als mögliche Trennzeichen erkannt. Enthält ein Feld selbst Kommas oder Zeilenumbrüche, muss die gesamte Zellangabe mit Anführungszeichen eingeschlossen werden. In Anführungszeichen werden doppelte Anführungszeichen als ein normales Anführungszeichen geschrieben, zum Beispiel `"Ein ""wichtiger"" Begriff"`.
+
+Kartentexte werden als reiner Text dargestellt. **Markdown wird nicht ausgewertet** und HTML wird nicht ausgeführt. Zeichen wie `**`, `_` und `<b>` werden als Text angezeigt. Zeilenumbrüche bleiben in der Karte erhalten. Schreibe HTML daher nicht für Formatierungen; verwende stattdessen Zeilenumbrüche in der CSV-Zelle.
+
+### Beispiel für eine reine CSV-Datei
+
+```csv
+subject,topic,question,answer,reverse,labels
+Biologie,Zellen,"Welche Zellstruktur ist abgebildet?","Mitochondrium",false,Biologie|Klausur
+```
+
+### Beispiel für eine Karten-ZIP-Datei
+
+```text
+karten.zip
+├── karten.csv
+├── zelle.png
+└── mitochondrium.png
+```
+
+Inhalte von `karten.csv`:
 
 ```csv
 subject,topic,question,answer,reverse,labels,questionImage,answerImage
 Biologie,Zellen,Welche Zellstruktur ist abgebildet?,Mitochondrium,false,Biologie|Klausur,zelle.png,mitochondrium.png
 ```
 
-Die Dateien `zelle.png` und `mitochondrium.png` liegen zusätzlich in der ZIP-Datei. Die Spalten `questionImage` und `answerImage` sind optional.
+Die Bildspalten enthalten Dateinamen relativ zur ZIP-Datei oder nur den Dateinamen. Unterordner in der ZIP-Datei sind möglich, zum Beispiel `bilder/zelle.png`; derselbe Pfad muss in der CSV-Spalte stehen. Unterstützt werden JPEG, PNG, GIF, WebP und SVG. Beim Import werden Bilder als lokale App-Daten gespeichert.
 
 ## Kostenlos mit GitHub Pages auf dem iPhone einrichten
 
