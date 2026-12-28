@@ -1,0 +1,838 @@
+const DB_NAME = "karteikarten-trainer";
+const DB_VERSION = 1;
+const STORE_NAME = "state";
+const STATE_KEY = "main";
+const DEFAULT_INTERVALS = [1, 2, 4, 7, 14, 30, 60, 120];
+
+const app = document.querySelector("#app");
+const dialog = document.querySelector("#editor-dialog");
+const editorForm = document.querySelector("#editor-form");
+const editorTitle = document.querySelector("#editor-title");
+const editorFields = document.querySelector("#editor-fields");
+const editorError = document.querySelector("#editor-error");
+const toast = document.querySelector("#toast");
+const backupInput = document.querySelector("#backup-file");
+const csvInput = document.querySelector("#csv-file");
+
+let database;
+let data;
+let page = "study";
+let selectedSubjectId = null;
+let selectedLabelId = "";
+let currentStudy = null;
+let answerRevealed = false;
+let typedComparison = null;
+let pendingInstallPrompt = null;
+let toastTimeout;
+
+function openDatabase() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore(STORE_NAME);
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function readStoredData() {
+  return new Promise((resolve, reject) => {
+    const request = database.transaction(STORE_NAME, "readonly")
+      .objectStore(STORE_NAME).get(STATE_KEY);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function saveData() {
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(STORE_NAME, "readwrite");
+    transaction.objectStore(STORE_NAME).put(data, STATE_KEY);
+    transaction.oncomplete = resolve;
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+
+function createId() {
+  return crypto.randomUUID();
+}
+
+function emptyData() {
+  return { version: 1, subjects: [], labels: [] };
+}
+
+function escapeHtml(value = "") {
+  return String(value).replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[character]);
+}
+
+function allCards() {
+  return data.subjects.flatMap((subject) =>
+    subject.topics.flatMap((topic) =>
+      topic.cards.map((card) => ({ subject, topic, card }))
+    )
+  );
+}
+
+function selectedSubject() {
+  return data.subjects.find((subject) => subject.id === selectedSubjectId) || data.subjects[0] || null;
+}
+
+function subjectOptions(value = "") {
+  return data.subjects.map((subject) =>
+    `<option value="${escapeHtml(subject.id)}" ${subject.id === value ? "selected" : ""}>${escapeHtml(subject.name)}</option>`
+  ).join("");
+}
+
+function setPage(nextPage) {
+  page = nextPage;
+  document.querySelectorAll(".nav-button").forEach((button) => {
+    button.classList.toggle("active", button.dataset.page === page);
+  });
+  render();
+}
+
+function render() {
+  if (page === "cards") app.innerHTML = renderCardsPage();
+  else if (page === "settings") app.innerHTML = renderSettingsPage();
+  else app.innerHTML = renderStudyPage();
+}
+
+function dueCards() {
+  const now = Date.now();
+  const due = [];
+  for (const { subject, topic, card } of allCards()) {
+    if (selectedLabelId && !(card.labels || []).includes(selectedLabelId)) continue;
+    if (card.dueAt <= now) due.push({ subject, topic, card, direction: "forward", dueAt: card.dueAt });
+    if (card.reverse && card.reverseDueAt <= now) {
+      due.push({ subject, topic, card, direction: "reverse", dueAt: card.reverseDueAt });
+    }
+  }
+  return due.sort((left, right) => left.dueAt - right.dueAt);
+}
+
+function renderStudyPage() {
+  const due = dueCards();
+  const currentIsDue = currentStudy && due.some((item) =>
+    item.card.id === currentStudy.card.id && item.direction === currentStudy.direction
+  );
+  if (!currentIsDue) {
+    currentStudy = due[0] || null;
+    answerRevealed = false;
+    typedComparison = null;
+  }
+
+  const subjectCount = data.subjects.length;
+  if (!currentStudy) {
+    return `
+      <section class="page-heading">
+        <div><h1>Lernen</h1><p class="subheading">${selectedLabelId ? "Für dieses Label sind gerade keine Karten fällig." : "Dein Abfragestapel ist leer."}</p></div>
+        ${labelFilter()}
+      </section>
+      <section class="empty-state">
+        <div class="empty-symbol" aria-hidden="true">✓</div>
+        <h2>${subjectCount ? (selectedLabelId ? "Keine fälligen Karten mit diesem Label" : "Alles für jetzt gelernt") : "Erstelle dein erstes Fach"}</h2>
+        <p>${subjectCount
+          ? (selectedLabelId ? "Wähle ein anderes Label oder alle Fächer, um weitere fällige Karten zu sehen." : "Sobald Karten fällig sind, erscheinen sie hier automatisch.")
+          : "Lege ein Fach und Thema an und füge deine ersten Karteikarten hinzu."}</p>
+        <button class="button button-primary" data-page="${subjectCount ? "cards" : "cards"}">
+          ${subjectCount ? "Karten verwalten" : "Fach und Karten anlegen"}
+        </button>
+        ${subjectCount ? "" : '<button class="button" data-action="open-add-subject">Fach hinzufügen</button>'}
+      </section>`;
+  }
+
+  const { subject, topic, card, direction } = currentStudy;
+  const phase = direction === "reverse" ? card.reversePhase : card.phase;
+  const question = direction === "reverse" ? card.answer : card.question;
+  const answer = direction === "reverse" ? card.question : card.answer;
+  const questionImage = direction === "reverse" ? card.answerImage : card.questionImage;
+  const answerImage = direction === "reverse" ? card.questionImage : card.answerImage;
+  const count = due.length;
+
+  return `
+    <section class="page-heading">
+      <div><h1>Lernen</h1><p class="subheading">${count} ${count === 1 ? "Karte" : "Karten"} im Abfragestapel</p></div>
+      ${labelFilter()}
+    </section>
+    <article class="study-card">
+      <div class="study-meta">
+        <span>${escapeHtml(subject.name)} · ${escapeHtml(topic.name)}${direction === "reverse" ? " · umgedreht" : ""}</span>
+        <span class="phase-pill">Phase ${phase} von 8</span>
+      </div>
+      <div class="card-side">${escapeHtml(question || "")}${questionImage ? `<img class="card-image" src="${questionImage}" alt="Bild auf der Frageseite">` : ""}</div>
+      ${(card.labels || []).length ? `<div class="label-list">${card.labels.map((id) => data.labels.find((label) => label.id === id)).filter(Boolean).map((label) => `<span class="label-chip">${escapeHtml(label.name)}</span>`).join("")}</div>` : ""}
+      ${answerRevealed ? `
+        <div class="card-side answer-side">${escapeHtml(answer || "")}${answerImage ? `<img class="card-image" src="${answerImage}" alt="Bild auf der Antwortseite">` : ""}</div>
+        ${typedComparison ? `<p class="check-result">${typedComparison}</p>` : ""}
+        <div class="assessment-actions">
+          <button class="button button-danger" data-action="answer-wrong">Nicht gewusst</button>
+          <button class="button button-success" data-action="answer-correct">Gewusst</button>
+        </div>` : `
+        <div class="study-write">
+          <label class="field-label" for="typed-answer">Antwort schreiben (optional)</label>
+          <textarea id="typed-answer" placeholder="Deine Antwort …"></textarea>
+          <div class="study-actions">
+            <button class="button" data-action="compare-answer">Antwort abgleichen</button>
+            <button class="button button-primary" data-action="reveal-answer">Antwort aufdecken</button>
+          </div>
+        </div>`}
+    </article>
+    <p class="queue-note">Richtige Antworten rücken eine Phase weiter. Falsche Antworten starten wieder in Phase 1.</p>`;
+}
+
+function labelFilter() {
+  if (!data.labels.length) return "";
+  return `<label class="study-filter">Nach Label
+    <select id="study-label">
+      <option value="">Alle Fächer und Labels</option>
+      ${data.labels.map((label) => `<option value="${escapeHtml(label.id)}" ${label.id === selectedLabelId ? "selected" : ""}>${escapeHtml(label.name)}</option>`).join("")}
+    </select>
+  </label>`;
+}
+
+function renderLabelsSection() {
+  return `
+    <section class="panel">
+      <div class="page-heading">
+        <div><h2>Fachübergreifende Labels</h2><p class="subheading">Labels kannst du Karten aus beliebig vielen Fächern zuordnen.</p></div>
+        <button class="button button-primary" data-action="open-add-label">Label hinzufügen</button>
+      </div>
+      ${data.labels.length ? `<div class="label-list">${data.labels.map((label) => `
+        <span class="label-item"><span class="label-chip">${escapeHtml(label.name)}</span>
+          <button class="button small-button" data-action="delete-label" data-label-id="${escapeHtml(label.id)}" aria-label="Label ${escapeHtml(label.name)} löschen">Löschen</button>
+        </span>`).join("")}</div>` : '<p class="muted">Noch keine Labels angelegt.</p>'}
+    </section>`;
+}
+
+function renderCardsPage() {
+  const subject = selectedSubject();
+  const subjectControls = `
+    <div class="subject-toolbar">
+      ${subject
+        ? `<select id="card-subject" aria-label="Fach auswählen">${subjectOptions(subject.id)}</select>`
+        : '<span class="muted">Noch kein Fach angelegt.</span>'}
+      <button class="button" data-action="open-add-subject">Fach hinzufügen</button>
+      ${subject ? '<button class="button" data-action="open-add-topic">Thema hinzufügen</button><button class="button button-primary" data-action="open-add-card">Karte hinzufügen</button>' : ""}
+    </div>`;
+  const topicContent = subject ? subject.topics.map((topic) => `
+    <section class="topic-block">
+      <div class="topic-heading">
+        <h3>${escapeHtml(topic.name)} <span class="muted">(${topic.cards.length})</span></h3>
+        <div class="inline-actions">
+          <button class="button small-button" data-action="open-add-card" data-topic-id="${escapeHtml(topic.id)}">Karte hinzufügen</button>
+          <button class="button small-button button-quiet" data-action="delete-topic" data-topic-id="${escapeHtml(topic.id)}">Thema löschen</button>
+        </div>
+      </div>
+      ${topic.cards.length ? topic.cards.map((card) => `
+        <div class="card-row">
+          <div class="card-preview">
+            <strong>${escapeHtml(card.question || (card.questionImage ? "Bildkarte" : "Ohne Frage"))}</strong>
+            <span>Phase ${card.phase}/8${card.reverse ? " · Abfrage auch umgedreht" : ""}</span>
+            ${(card.labels || []).length ? `<div class="label-list">${card.labels.map((id) => data.labels.find((label) => label.id === id)).filter(Boolean).map((label) => `<span class="label-chip">${escapeHtml(label.name)}</span>`).join("")}</div>` : ""}
+          </div>
+          <div class="card-row-actions">
+            <button class="button small-button" data-action="edit-card" data-card-id="${escapeHtml(card.id)}">Bearbeiten</button>
+            <button class="button small-button button-quiet" data-action="delete-card" data-card-id="${escapeHtml(card.id)}">Löschen</button>
+          </div>
+        </div>`).join("") : '<p class="muted">Noch keine Karten in diesem Thema.</p>'}
+    </section>`).join("") : "";
+
+  return `
+    <section class="page-heading">
+      <div><h1>Karten</h1><p class="subheading">Fächer, Themen und Karteikarten verwalten.</p></div>
+    </section>
+    ${renderLabelsSection()}
+    <section class="panel">
+      ${subjectControls}
+      ${subject ? `
+        <div class="inline-actions" style="margin-top: 15px">
+          <button class="button small-button button-quiet" data-action="rename-subject">Fach umbenennen</button>
+          <button class="button small-button button-quiet" data-action="delete-subject">Fach löschen</button>
+          <button class="button small-button" data-action="import-csv">CSV importieren</button>
+        </div>
+        ${topicContent || '<p class="muted" style="margin-top:20px">Noch keine Themen angelegt. Füge ein Thema hinzu, um Karten zu erstellen.</p>'}`
+        : '<p class="muted" style="margin-top:20px">Füge zuerst ein Fach hinzu.</p>'}
+    </section>`;
+}
+
+function renderSettingsPage() {
+  const subject = selectedSubject();
+  return `
+    <section class="page-heading">
+      <div><h1>Einstellungen</h1><p class="subheading">Alles wird lokal auf diesem Gerät gespeichert.</p></div>
+    </section>
+    <section class="panel">
+      <h2>Phasenintervalle</h2>
+      <p class="muted">Nach einer richtigen Antwort wartet die Karte das eingestellte Intervall der neuen Phase, bevor sie wieder abgefragt wird. Neue Karten sind sofort fällig.</p>
+      ${subject ? `
+        <label class="field-label settings-subject">Fach auswählen
+          <select id="settings-subject">${subjectOptions(subject.id)}</select>
+        </label>
+        <div class="interval-grid">
+          ${subject.intervalsDays.map((days, index) => `
+            <label>Phase ${index + 1} (Tage)
+              <input type="number" min="1" max="3650" step="1" value="${days}" data-interval="${index}">
+            </label>`).join("")}
+        </div>
+        <button class="button button-primary" data-action="save-intervals">Intervalle speichern</button>
+      ` : '<p class="muted">Lege zuerst ein Fach an.</p>'}
+    </section>
+    <section class="panel">
+      <h2>Import und Export</h2>
+      <p class="muted">Ein Backup enthält Fächer, Karten, Lernstände und Bilder. Es lässt sich zwischen Geräten übertragen. CSV importiert neue Textkarten.</p>
+      <div class="toolbar">
+        <button class="button" data-action="export-backup">Backup exportieren</button>
+        <button class="button" data-action="import-backup">Backup importieren</button>
+        <button class="button" data-action="import-csv">CSV importieren</button>
+      </div>
+      <p class="field-hint">CSV-Spalten: <code>subject,topic,question,answer,reverse,labels</code>. Labels sind optional; trenne mehrere Labels mit |. Die Überschriften dürfen auch auf Deutsch lauten. Bilder fügst du direkt auf der Karte hinzu.</p>
+    </section>
+    <section class="panel">
+      <h2>Offline und Datenschutz</h2>
+      <p class="muted">Die App benötigt kein Konto und sendet keine Daten an einen Server. Nach dem ersten Laden ist sie offline nutzbar. Nutze regelmäßig den Backup-Export, um deinen Lernstand auf ein anderes Gerät zu übertragen.</p>
+    </section>`;
+}
+
+function showToast(message) {
+  toast.textContent = message;
+  toast.classList.add("visible");
+  clearTimeout(toastTimeout);
+  toastTimeout = setTimeout(() => toast.classList.remove("visible"), 3200);
+}
+
+function openEditor(title, content, onSave) {
+  editorTitle.textContent = title;
+  editorFields.innerHTML = content;
+  editorError.textContent = "";
+  editorForm.onsubmit = async (event) => {
+    event.preventDefault();
+    editorError.textContent = "";
+    const previousData = JSON.parse(JSON.stringify(data));
+    const previousSubjectId = selectedSubjectId;
+    try {
+      await onSave(new FormData(editorForm));
+    } catch (error) {
+      editorError.textContent = error.message || "Speichern fehlgeschlagen.";
+      return;
+    }
+    try {
+      await saveData();
+    } catch (error) {
+      data = previousData;
+      selectedSubjectId = previousSubjectId;
+      dialog.close();
+      render();
+      showToast(`Speichern fehlgeschlagen: ${error.message || "Unbekannter Fehler"}`);
+      return;
+    }
+    dialog.close();
+    render();
+  };
+  dialog.showModal();
+  editorFields.querySelector("input, textarea, select")?.focus();
+}
+
+function openAddSubject() {
+  openEditor("Fach hinzufügen", `
+    <label class="field-label">Name des Fachs
+      <input name="name" type="text" maxlength="100" required placeholder="z. B. Biologie">
+    </label>`, (form) => {
+    const name = form.get("name").trim();
+    if (!name) throw new Error("Bitte gib einen Fachnamen ein.");
+    const subject = { id: createId(), name, intervalsDays: [...DEFAULT_INTERVALS], topics: [] };
+    data.subjects.push(subject);
+    selectedSubjectId = subject.id;
+  });
+}
+
+function openAddTopic() {
+  const subject = selectedSubject();
+  if (!subject) return showToast("Lege zuerst ein Fach an.");
+  openEditor("Thema hinzufügen", `
+    <label class="field-label">Name des Themas
+      <input name="name" type="text" maxlength="100" required placeholder="z. B. Zellbiologie">
+    </label>`, (form) => {
+    const name = form.get("name").trim();
+    if (!name) throw new Error("Bitte gib einen Themennamen ein.");
+    subject.topics.push({ id: createId(), name, cards: [] });
+  });
+}
+
+function openAddLabel() {
+  openEditor("Label hinzufügen", `
+    <label class="field-label">Name des Labels
+      <input name="name" type="text" maxlength="60" required placeholder="z. B. Prüfungsrelevant">
+    </label>`, (form) => {
+    const name = form.get("name").trim();
+    if (!name) throw new Error("Bitte gib einen Labelnamen ein.");
+    if (data.labels.some((label) => label.name.toLocaleLowerCase("de") === name.toLocaleLowerCase("de"))) {
+      throw new Error("Dieses Label gibt es bereits.");
+    }
+    data.labels.push({ id: createId(), name });
+  });
+}
+
+function cardEditorContent(subject, topicId, existing) {
+  const topicOptions = subject.topics.map((topic) =>
+    `<option value="${escapeHtml(topic.id)}" ${topic.id === topicId ? "selected" : ""}>${escapeHtml(topic.name)}</option>`
+  ).join("");
+  return `
+    <label class="field-label">Thema
+      <select name="topicId" required>${topicOptions}</select>
+    </label>
+    <label class="field-label">Frage
+      <textarea name="question" maxlength="6000" placeholder="Frage oder Beschreibung">${escapeHtml(existing?.question || "")}</textarea>
+    </label>
+    <label class="field-label">Bild zur Frage
+      <input name="questionImage" type="file" accept="image/*">
+    </label>
+    ${existing?.questionImage ? '<label class="checkbox-row"><input type="checkbox" name="removeQuestionImage"> Vorhandenes Fragebild entfernen</label>' : ""}
+    <label class="field-label">Antwort
+      <textarea name="answer" maxlength="6000" placeholder="Antwort">${escapeHtml(existing?.answer || "")}</textarea>
+    </label>
+    <label class="field-label">Bild zur Antwort
+      <input name="answerImage" type="file" accept="image/*">
+    </label>
+    ${existing?.answerImage ? '<label class="checkbox-row"><input type="checkbox" name="removeAnswerImage"> Vorhandenes Antwortbild entfernen</label>' : ""}
+    ${data.labels.length ? `<fieldset class="label-fieldset"><legend>Labels (fachübergreifend)</legend>
+      ${data.labels.map((label) => `<label class="checkbox-row"><input type="checkbox" name="labels" value="${escapeHtml(label.id)}" ${(existing?.labels || []).includes(label.id) ? "checked" : ""}> ${escapeHtml(label.name)}</label>`).join("")}
+    </fieldset>` : '<p class="field-hint">Lege im Kartenbereich ein fachübergreifendes Label an, um es dieser Karte zuzuordnen.</p>'}
+    <label class="checkbox-row"><input type="checkbox" name="reverse" ${existing?.reverse ? "checked" : ""}>
+      Diese Karte auch umgedreht abfragen (Frage und Antwort tauschen)
+    </label>
+    <p class="field-hint">Auf jeder Seite muss Text oder ein Bild vorhanden sein. Die umgedrehte Abfrage hat einen eigenen Lernstand.</p>`;
+}
+
+function readFileAsDataUrl(file) {
+  if (!file) return Promise.resolve(null);
+  if (!file.type.startsWith("image/")) return Promise.reject(new Error("Bitte wähle eine Bilddatei aus."));
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error || new Error("Das Bild konnte nicht gelesen werden."));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function openCardEditor(existingCard = null, initialTopicId = null) {
+  const subject = selectedSubject();
+  if (!subject) return showToast("Lege zuerst ein Fach an.");
+  if (!subject.topics.length) return showToast("Lege zuerst ein Thema an.");
+  const existingTopic = existingCard && subject.topics.find((topic) => topic.cards.includes(existingCard));
+  openEditor(existingCard ? "Karte bearbeiten" : "Karte hinzufügen",
+    cardEditorContent(subject, existingTopic?.id || initialTopicId || subject.topics[0].id, existingCard),
+    async (form) => {
+      const questionImageFile = form.get("questionImage");
+      const answerImageFile = form.get("answerImage");
+      const questionImage = await readFileAsDataUrl(questionImageFile?.size ? questionImageFile : null);
+      const answerImage = await readFileAsDataUrl(answerImageFile?.size ? answerImageFile : null);
+      const questionText = form.get("question").trim();
+      const answerText = form.get("answer").trim();
+      const existingQuestionImage = existingCard?.questionImage && !form.has("removeQuestionImage");
+      const existingAnswerImage = existingCard?.answerImage && !form.has("removeAnswerImage");
+      if ((!questionText && !questionImage && !existingQuestionImage) ||
+          (!answerText && !answerImage && !existingAnswerImage)) {
+        throw new Error("Ergänze auf Frage- und Antwortseite jeweils Text oder ein Bild.");
+      }
+
+      const targetTopic = subject.topics.find((topic) => topic.id === form.get("topicId"));
+      if (!targetTopic) throw new Error("Das ausgewählte Thema ist nicht mehr vorhanden.");
+      if (existingCard && existingTopic && existingTopic !== targetTopic) {
+        existingTopic.cards = existingTopic.cards.filter((card) => card.id !== existingCard.id);
+        targetTopic.cards.push(existingCard);
+      }
+      const now = Date.now();
+      const card = existingCard || {
+        id: createId(), phase: 1, dueAt: now, reversePhase: 1, reverseDueAt: now
+      };
+      card.question = questionText;
+      card.answer = answerText;
+      card.labels = form.getAll("labels");
+      card.questionImage = questionImage || (form.has("removeQuestionImage") ? null : card.questionImage || null);
+      card.answerImage = answerImage || (form.has("removeAnswerImage") ? null : card.answerImage || null);
+      card.reverse = form.has("reverse");
+      if (!card.reverse) {
+        card.reversePhase = 1;
+        card.reverseDueAt = now;
+      }
+      if (!existingCard) targetTopic.cards.push(card);
+    });
+}
+
+function findCard(cardId) {
+  for (const { subject, topic, card } of allCards()) {
+    if (card.id === cardId) return { subject, topic, card };
+  }
+  return null;
+}
+
+function downloadFile(filename, content, type) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function exportBackup() {
+  const date = new Date().toISOString().slice(0, 10);
+  downloadFile(`karteikarten-backup-${date}.json`, JSON.stringify(data), "application/json");
+  showToast("Backup wurde exportiert.");
+}
+
+function normalizeAnswer(value) {
+  return value.normalize("NFD").replace(/\p{Diacritic}/gu, "").trim().replace(/\s+/g, " ").toLocaleLowerCase("de");
+}
+
+function compareAnswer() {
+  const typed = document.querySelector("#typed-answer")?.value || "";
+  if (!typed.trim()) return showToast("Schreibe zuerst eine Antwort oder decke die Lösung auf.");
+  const expected = currentStudy.direction === "reverse" ? currentStudy.card.question : currentStudy.card.answer;
+  const correct = normalizeAnswer(typed) === normalizeAnswer(expected || "");
+  typedComparison = correct
+    ? "Der Text stimmt genau mit der Musterantwort überein. Du kannst dein Ergebnis trotzdem selbst wählen."
+    : "Der Text weicht von der Musterantwort ab. Entscheide selbst, ob du die Antwort wusstest.";
+  answerRevealed = true;
+  render();
+}
+
+async function recordAnswer(correct) {
+  const { card, direction, subject } = currentStudy;
+  const phaseProperty = direction === "reverse" ? "reversePhase" : "phase";
+  const dueProperty = direction === "reverse" ? "reverseDueAt" : "dueAt";
+  const phase = correct ? Math.min(8, card[phaseProperty] + 1) : 1;
+  const intervalDays = subject.intervalsDays[phase - 1];
+  card[phaseProperty] = phase;
+  card[dueProperty] = Date.now() + intervalDays * 24 * 60 * 60 * 1000;
+  currentStudy = null;
+  answerRevealed = false;
+  typedComparison = null;
+  try {
+    await saveData();
+    render();
+  } catch (error) {
+    showToast(`Lernstand konnte nicht gespeichert werden: ${error.message}`);
+  }
+}
+
+function parseCsv(text) {
+  const firstLine = text.split(/\r?\n/, 1)[0] || "";
+  const delimiter = (firstLine.match(/;/g) || []).length > (firstLine.match(/,/g) || []).length ? ";" : ",";
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let quoted = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (character === '"' && quoted && text[index + 1] === '"') {
+      cell += '"';
+      index += 1;
+    } else if (character === '"') {
+      quoted = !quoted;
+    } else if (character === delimiter && !quoted) {
+      row.push(cell);
+      cell = "";
+    } else if ((character === "\n" || character === "\r") && !quoted) {
+      if (character === "\r" && text[index + 1] === "\n") index += 1;
+      row.push(cell);
+      if (row.some((value) => value.trim())) rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += character;
+    }
+  }
+  if (quoted) throw new Error("Die CSV-Datei enthält ein nicht geschlossenes Anführungszeichen.");
+  row.push(cell);
+  if (row.some((value) => value.trim())) rows.push(row);
+  if (rows.length < 2) throw new Error("Die CSV-Datei enthält keine Karten.");
+
+  const normalizeHeader = (value) => value.trim().toLocaleLowerCase("de");
+  const headers = rows[0].map(normalizeHeader);
+  const aliases = {
+    subject: ["subject", "fach"], topic: ["topic", "thema", "kapitel"],
+    question: ["question", "frage", "vorderseite"], answer: ["answer", "antwort", "rückseite", "rueckseite"],
+    reverse: ["reverse", "umgedreht", "vertauschen"], labels: ["labels", "label", "tags", "etiketten"]
+  };
+  const columns = Object.fromEntries(Object.entries(aliases).map(([key, names]) =>
+    [key, headers.findIndex((header) => names.includes(header))]
+  ));
+  for (const required of ["subject", "topic", "question", "answer"]) {
+    if (columns[required] < 0) throw new Error(`CSV-Spalte „${required}“ fehlt.`);
+  }
+  return rows.slice(1).map((cells, index) => {
+    const get = (column) => column < 0 ? "" : (cells[column] || "").trim();
+    const question = get(columns.question);
+    const answer = get(columns.answer);
+    if (!get(columns.subject) || !get(columns.topic) || !question || !answer) {
+      throw new Error(`In CSV-Zeile ${index + 2} fehlen Fach, Thema, Frage oder Antwort.`);
+    }
+    return {
+      subject: get(columns.subject), topic: get(columns.topic), question, answer,
+      reverse: ["true", "1", "yes", "ja", "x"].includes(get(columns.reverse).toLocaleLowerCase("de")),
+      labels: get(columns.labels).split("|").map((label) => label.trim()).filter(Boolean)
+    };
+  });
+}
+
+function importCsvFile(file) {
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      const imported = parseCsv(String(reader.result || ""));
+      for (const item of imported) {
+        const labelIds = item.labels.map((name) => {
+          let label = data.labels.find((value) => value.name.toLocaleLowerCase("de") === name.toLocaleLowerCase("de"));
+          if (!label) {
+            label = { id: createId(), name };
+            data.labels.push(label);
+          }
+          return label.id;
+        });
+        let subject = data.subjects.find((value) => value.name.toLocaleLowerCase("de") === item.subject.toLocaleLowerCase("de"));
+        if (!subject) {
+          subject = { id: createId(), name: item.subject, intervalsDays: [...DEFAULT_INTERVALS], topics: [] };
+          data.subjects.push(subject);
+        }
+        let topic = subject.topics.find((value) => value.name.toLocaleLowerCase("de") === item.topic.toLocaleLowerCase("de"));
+        if (!topic) {
+          topic = { id: createId(), name: item.topic, cards: [] };
+          subject.topics.push(topic);
+        }
+        const now = Date.now();
+        topic.cards.push({
+          id: createId(), question: item.question, answer: item.answer,
+          labels: labelIds,
+          questionImage: null, answerImage: null, reverse: item.reverse,
+          phase: 1, dueAt: now, reversePhase: 1, reverseDueAt: now
+        });
+        selectedSubjectId = subject.id;
+      }
+      await saveData();
+      setPage("cards");
+      showToast(`${imported.length} Karten importiert.`);
+    } catch (error) {
+      showToast(`CSV-Import fehlgeschlagen: ${error.message}`);
+    } finally {
+      csvInput.value = "";
+    }
+  };
+  reader.onerror = () => showToast("Die CSV-Datei konnte nicht gelesen werden.");
+  reader.readAsText(file);
+}
+
+function validateBackup(value) {
+  if (!value || value.version !== 1 || !Array.isArray(value.subjects)) {
+    throw new Error("Das Backup hat ein unbekanntes Format.");
+  }
+  for (const subject of value.subjects) {
+    if (typeof subject.name !== "string" || !Array.isArray(subject.topics) ||
+        !Array.isArray(subject.intervalsDays) || subject.intervalsDays.length !== 8 ||
+        subject.intervalsDays.some((days) => !Number.isInteger(days) || days < 1 || days > 3650)) {
+      throw new Error("Im Backup sind Fach- oder Phasendaten ungültig.");
+    }
+    for (const topic of subject.topics) {
+      if (typeof topic.name !== "string" || !Array.isArray(topic.cards)) {
+        throw new Error("Im Backup sind Themendaten ungültig.");
+      }
+      for (const card of topic.cards) {
+        if (typeof card.id !== "string" || typeof card.question !== "string" ||
+            typeof card.answer !== "string" || !Number.isInteger(card.phase) ||
+            card.phase < 1 || card.phase > 8 || typeof card.dueAt !== "number") {
+          throw new Error("Im Backup sind Kartendaten ungültig.");
+        }
+        if (card.reverse && (!Number.isInteger(card.reversePhase) ||
+            card.reversePhase < 1 || card.reversePhase > 8 || typeof card.reverseDueAt !== "number")) {
+          throw new Error("Im Backup ist der Lernstand einer umgedrehten Karte ungültig.");
+        }
+        if (card.labels !== undefined && (!Array.isArray(card.labels) ||
+            card.labels.some((labelId) => typeof labelId !== "string"))) {
+          throw new Error("Im Backup sind Kartenlabels ungültig.");
+        }
+      }
+    }
+  }
+  if (value.labels !== undefined && (!Array.isArray(value.labels) ||
+      value.labels.some((label) => typeof label.id !== "string" || typeof label.name !== "string"))) {
+    throw new Error("Im Backup sind Labels ungültig.");
+  }
+  value.labels ||= [];
+  for (const { card } of value.subjects.flatMap((subject) =>
+    subject.topics.flatMap((topic) => topic.cards.map((card) => ({ card })))
+  )) card.labels ||= [];
+  return value;
+}
+
+function importBackupFile(file) {
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      const imported = validateBackup(JSON.parse(String(reader.result || "")));
+      if (!window.confirm("Das Backup ersetzt die aktuell auf diesem Gerät gespeicherten Fächer und Karten. Fortfahren?")) return;
+      data = imported;
+      selectedSubjectId = data.subjects[0]?.id || null;
+      currentStudy = null;
+      await saveData();
+      setPage("study");
+      showToast("Backup importiert.");
+    } catch (error) {
+      showToast(`Backup-Import fehlgeschlagen: ${error.message}`);
+    } finally {
+      backupInput.value = "";
+    }
+  };
+  reader.onerror = () => showToast("Die Backup-Datei konnte nicht gelesen werden.");
+  reader.readAsText(file);
+}
+
+async function handleAction(action, target) {
+  if (action === "open-add-subject") return openAddSubject();
+  if (action === "open-add-topic") return openAddTopic();
+  if (action === "open-add-label") return openAddLabel();
+  if (action === "open-add-card") return openCardEditor(null, target.dataset.topicId);
+  if (action === "close-dialog") return dialog.close();
+  if (action === "export-backup") return exportBackup();
+  if (action === "import-backup") return backupInput.click();
+  if (action === "import-csv") return csvInput.click();
+  if (action === "reveal-answer") {
+    answerRevealed = true;
+    return render();
+  }
+  if (action === "compare-answer") return compareAnswer();
+  if (action === "answer-correct") return recordAnswer(true);
+  if (action === "answer-wrong") return recordAnswer(false);
+  if (action === "save-intervals") {
+    const subject = selectedSubject();
+    if (!subject) return;
+    const values = [...document.querySelectorAll("[data-interval]")].map((input) => Number(input.value));
+    if (values.some((days) => !Number.isInteger(days) || days < 1 || days > 3650)) {
+      return showToast("Intervalle müssen ganze Zahlen zwischen 1 und 3650 Tagen sein.");
+    }
+    subject.intervalsDays = values;
+    await saveData();
+    render();
+    return showToast("Phasenintervalle gespeichert.");
+  }
+  if (action === "edit-card") {
+    const found = findCard(target.dataset.cardId);
+    if (found) return openCardEditor(found.card);
+  }
+  if (action === "delete-card") {
+    const found = findCard(target.dataset.cardId);
+    if (!found || !window.confirm("Diese Karte wirklich löschen?")) return;
+    found.topic.cards = found.topic.cards.filter((card) => card.id !== found.card.id);
+  }
+  if (action === "delete-topic") {
+    const subject = selectedSubject();
+    const topic = subject?.topics.find((item) => item.id === target.dataset.topicId);
+    if (!topic || !window.confirm(`Thema „${topic.name}“ und alle Karten darin löschen?`)) return;
+    subject.topics = subject.topics.filter((item) => item.id !== topic.id);
+  }
+  if (action === "rename-subject") {
+    const subject = selectedSubject();
+    if (!subject) return;
+    openEditor("Fach umbenennen", `
+      <label class="field-label">Name des Fachs
+        <input name="name" type="text" maxlength="100" required value="${escapeHtml(subject.name)}">
+      </label>`, (form) => {
+      const name = form.get("name").trim();
+      if (!name) throw new Error("Bitte gib einen Fachnamen ein.");
+      subject.name = name;
+    });
+    return;
+  }
+  if (action === "delete-subject") {
+    const subject = selectedSubject();
+    if (!subject || !window.confirm(`Fach „${subject.name}“ und alle Themen und Karten löschen?`)) return;
+    data.subjects = data.subjects.filter((item) => item.id !== subject.id);
+    selectedSubjectId = data.subjects[0]?.id || null;
+  }
+  if (action === "delete-label") {
+    const label = data.labels.find((item) => item.id === target.dataset.labelId);
+    if (!label || !window.confirm(`Label „${label.name}“ von allen Karten entfernen und löschen?`)) return;
+    data.labels = data.labels.filter((item) => item.id !== label.id);
+    for (const { card } of allCards()) card.labels = (card.labels || []).filter((id) => id !== label.id);
+    if (selectedLabelId === label.id) selectedLabelId = "";
+  }
+  if (action === "install" && pendingInstallPrompt) {
+    pendingInstallPrompt.prompt();
+    await pendingInstallPrompt.userChoice;
+    pendingInstallPrompt = null;
+    document.querySelector(".install-button").hidden = true;
+    return;
+  }
+  if (["delete-card", "delete-topic", "delete-subject", "delete-label"].includes(action)) {
+    await saveData();
+    render();
+  }
+}
+
+document.addEventListener("click", (event) => {
+  const pageButton = event.target.closest("[data-page]");
+  if (pageButton) {
+    event.preventDefault();
+    setPage(pageButton.dataset.page);
+    return;
+  }
+  const actionButton = event.target.closest("[data-action]");
+  if (actionButton) {
+    handleAction(actionButton.dataset.action, actionButton).catch((error) =>
+      showToast(`Fehler: ${error.message}`)
+    );
+  }
+});
+
+document.addEventListener("change", (event) => {
+  if (event.target.id === "study-label") {
+    selectedLabelId = event.target.value;
+    currentStudy = null;
+    render();
+  } else if (event.target.id === "card-subject" || event.target.id === "settings-subject") {
+    selectedSubjectId = event.target.value;
+    render();
+  }
+});
+
+backupInput.addEventListener("change", () => {
+  if (backupInput.files?.[0]) importBackupFile(backupInput.files[0]);
+});
+csvInput.addEventListener("change", () => {
+  if (csvInput.files?.[0]) importCsvFile(csvInput.files[0]);
+});
+
+window.addEventListener("beforeinstallprompt", (event) => {
+  event.preventDefault();
+  pendingInstallPrompt = event;
+  document.querySelector(".install-button").hidden = false;
+});
+
+async function initialize() {
+  try {
+    database = await openDatabase();
+    data = await readStoredData() || emptyData();
+    if (!Array.isArray(data.subjects)) throw new Error("Die lokalen Daten sind beschädigt.");
+    data.labels ||= [];
+    if (!data.labels.some((label) => label.id === selectedLabelId)) selectedLabelId = "";
+    for (const { card } of allCards()) card.labels ||= [];
+    selectedSubjectId = data.subjects[0]?.id || null;
+    await saveData();
+    render();
+    if ("serviceWorker" in navigator && location.protocol !== "file:") {
+      navigator.serviceWorker.register("./sw.js").catch((error) => {
+        console.error("Service Worker konnte nicht registriert werden:", error);
+      });
+    }
+  } catch (error) {
+    app.innerHTML = `<section class="empty-state"><h1>App konnte nicht gestartet werden</h1><p>${escapeHtml(error.message)}</p></section>`;
+  }
+}
+
+initialize();
