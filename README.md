@@ -1,6 +1,6 @@
 # Karteikarten Trainer
 
-Eine kostenlose, lokal gespeicherte Web-App (PWA) für iPhone und Laptop. Fächer, Themen, Karten, Bilder und Lernstände bleiben im Browser auf dem jeweiligen Gerät. Es gibt keinen Server und kein Benutzerkonto. Der Backup-Export überträgt den kompletten Stand zwischen Geräten.
+Eine lokal gespeicherte Web-App (PWA) für iPhone und Laptop. Fächer, Themen, Karten, Bilder und Lernstände bleiben im Browser auf dem jeweiligen Gerät. Es gibt keinen Server und kein Benutzerkonto. Der Backup-Export überträgt den kompletten Stand zwischen Geräten.
 
 ## Lokal starten
 
@@ -87,6 +87,9 @@ Biologie,Zellen,Welche Zellstruktur ist abgebildet?,Mitochondrium,false,Biologie
 ```
 
 Die Bildspalten enthalten Dateinamen relativ zur ZIP-Datei oder nur den Dateinamen. Unterordner in der ZIP-Datei sind möglich, zum Beispiel `bilder/zelle.png`; derselbe Pfad muss in der CSV-Spalte stehen. Unterstützt werden JPEG, PNG, GIF, WebP und SVG. Beim Import werden Bilder als lokale App-Daten gespeichert.
+
+Topic: Kap. 1, Kap. 2, etc
+Label: Definition, Interpretation, Abgrenzung, Konzept, etc
 
 ## Kostenlos mit GitHub Pages auf dem iPhone einrichten
 
