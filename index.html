@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#f5f4ef">
     <meta name="description" content="Ein kostenloser, offline nutzbarer Karteikartentrainer.">
-    <link rel="manifest" href="./manifest.json?v=14">
-    <link rel="icon" href="./icon.svg?v=14" type="image/svg+xml">
-    <link rel="stylesheet" href="./styles.css?v=14">
+    <link rel="manifest" href="./manifest.json?v=16">
+    <link rel="icon" href="./icon.svg?v=16" type="image/svg+xml">
+    <link rel="stylesheet" href="./styles.css?v=16">
     <title>Karteikarten</title>
   </head>
   <body>
@@ -19,6 +19,7 @@
       <nav class="main-nav" aria-label="Hauptnavigation">
         <button class="nav-button active" data-page="study">Lernen</button>
         <button class="nav-button" data-page="cards">Karten</button>
+        <button class="nav-button" data-page="analysis">Analyse</button>
         <button class="nav-button" data-page="settings">Einstellungen</button>
       </nav>
       <div class="top-actions">
@@ -47,7 +48,8 @@
       </form>
     </dialog>
 
+    <div id="chart-tip" class="chart-tip" hidden></div>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
-    <script src="./app.js?v=14" defer></script>
+    <script src="./app.js?v=16" defer></script>
   </body>
 </html>

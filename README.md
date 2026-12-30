@@ -15,6 +15,7 @@ Dann `http://localhost:8000` im Browser öffnen. Service Worker und Installierba
 ## Funktionen
 
 - Hierarchie Fach → Thema/Kapitel → Karte
+- Themen im Kartenbereich lassen sich auf- und zuklappen; standardmäßig sind sie zugeklappt
 - Text- und Bildinhalte auf Frage- und Antwortseite
 - Optional umgedrehte Abfrage mit eigenständigem Lernstand
 - Geschriebene Antwort mit normalisiertem Textvergleich oder Selbsteinschätzung
@@ -27,7 +28,12 @@ Dann `http://localhost:8000` im Browser öffnen. Service Worker und Installierba
 - Dort können außerdem alle Karten des aktuell ausgewählten Fachs auf einmal markiert oder abgewählt werden
 - Beim Aufdecken der Lösung bleibt die eingegebene eigene Antwort darüber zum Vergleichen sichtbar
 - Individuelle Abfragen lassen sich nach Fach, Thema/Kapitel und Label filtern, benennen und speichern
-- In individuellen Abfragen bleiben falsche Karten im Stapel, bis sie richtig beantwortet werden; korrekt beantwortete Karten werden entfernt und eine vollständig abgeschlossene Abfrage wird automatisch gelöscht
+- „Phase 1 abfragen“ startet im Lernen-Tab direkt eine individuelle Abfrage mit allen Karten in Phase 1
+- Im Kartenbereich steht bei jeder Karte, wann sie das nächste Mal abgefragt wird (bei umgedrehter Abfrage für beide Richtungen)
+- Tab „Analyse“ (nach Fach filterbar): Karten pro Phase, fällige Abfragen der nächsten 14 Tage, Lernstand je Fach und Thema, Problemkarten mit direkter Abfrage, Trefferquote pro Woche, Fach und Phase sowie Lernaktivität mit Lernserie
+- Dafür wird pro Abfrage lokal nur gespeichert, ob sie richtig oder falsch war, dazu Zeitpunkt, Karte, Fach, Phase, Abfragerichtung und ob es eine individuelle Abfrage war. Eingetippte Antworten werden nicht gespeichert. Diese Daten sind Teil des JSON-Backups. Die Trefferquote pro Phase zählt nur fällige Abfragen, keine individuellen
+- Die gerade abgefragte Karte kann direkt im Lernen-Tab über „Bearbeiten“ geändert werden
+- In individuellen Abfragen kommen falsche Karten ans Ende des Stapels und bleiben offen, bis sie richtig beantwortet werden; korrekt beantwortete Karten werden entfernt und eine vollständig abgeschlossene Abfrage wird automatisch gelöscht
 - CSV-Import mit `subject,topic,question,answer,reverse,labels` (alternativ deutsche Überschriften); mehrere Labels pro Karte mit `|` trennen
 - ZIP-Import für Karten mit Bildern: ZIP mit einer CSV-Datei und den Bilddateien auswählen. Optional `questionImage,answerImage` (oder deutsche Bildspalten) verwenden und darin die Dateinamen angeben
 - JSON-Backup enthält auch Bilder und Lernstände; Import ersetzt den lokalen Datenbestand nach Bestätigung

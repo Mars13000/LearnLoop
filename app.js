@@ -3,6 +3,12 @@ const DB_VERSION = 1;
 const STORE_NAME = "state";
 const STATE_KEY = "main";
 const DEFAULT_INTERVALS = [1, 2, 4, 7, 14, 30, 60, 120];
+const PHASE_ONE_QUIZ_ID = "phase-1";
+const PROBLEM_QUIZ_ID = "problem-cards";
+const DAY_MS = 24 * 60 * 60 * 1000;
+const LEARNED_PHASE = 5;
+const PROBLEM_CARD_DAYS = 90;
+const PROBLEM_CARD_LIMIT = 10;
 
 const app = document.querySelector("#app");
 const dialog = document.querySelector("#editor-dialog");
@@ -11,6 +17,7 @@ const editorTitle = document.querySelector("#editor-title");
 const editorFields = document.querySelector("#editor-fields");
 const editorError = document.querySelector("#editor-error");
 const toast = document.querySelector("#toast");
+const chartTip = document.querySelector("#chart-tip");
 const backupInput = document.querySelector("#backup-file");
 const csvInput = document.querySelector("#csv-file");
 
@@ -31,6 +38,8 @@ let customAnswerRevealed = false;
 let customTypedComparison = null;
 let customTypedAnswer = "";
 let currentCustomStudy = null;
+let openTopicIds = new Set();
+let analysisSubjectId = "";
 let pendingInstallPrompt = null;
 let toastTimeout;
 
@@ -69,7 +78,7 @@ function createId() {
 }
 
 function emptyData() {
-  return { version: 1, subjects: [], labels: [], customQuizzes: [] };
+  return { version: 1, subjects: [], labels: [], customQuizzes: [], reviewLog: [] };
 }
 
 function escapeHtml(value = "") {
@@ -93,6 +102,28 @@ function cardTextSizeClass(value = "") {
   if (length > 240) return " card-text-long";
   if (length > 100) return " card-text-medium";
   return "";
+}
+
+// Calendar days as UTC day numbers, so daylight saving changes do not shift the count.
+function dayNumber(value) {
+  const date = new Date(value);
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY_MS;
+}
+
+function formatDay(day, options) {
+  return new Date(day * DAY_MS).toLocaleDateString("de-DE", { ...options, timeZone: "UTC" });
+}
+
+function formatDueDate(dueAt) {
+  const now = Date.now();
+  if (dueAt <= now) return "jetzt fällig";
+  const due = new Date(dueAt);
+  const days = dayNumber(due) - dayNumber(now);
+  const time = due.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  if (days === 0) return `heute, ${time} Uhr`;
+  if (days === 1) return `morgen, ${time} Uhr`;
+  const date = due.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+  return `in ${days} Tagen (${date})`;
 }
 
 function allCards() {
@@ -122,7 +153,9 @@ function setPage(nextPage) {
 }
 
 function render() {
+  hideChartTip();
   if (page === "cards") app.innerHTML = renderCardsPage();
+  else if (page === "analysis") app.innerHTML = renderAnalysisPage();
   else if (page === "settings") app.innerHTML = renderSettingsPage();
   else app.innerHTML = renderStudyPage();
 }
@@ -172,15 +205,20 @@ function activeCustomQuiz() {
 function customQuizCards() {
   const quiz = activeCustomQuiz();
   if (!quiz) return [];
-  return allCards().filter(({ card }) => quiz.cardIds.includes(card.id));
+  const cardsById = new Map(allCards().map((cardInfo) => [cardInfo.card.id, cardInfo]));
+  return quiz.cardIds.map((cardId) => cardsById.get(cardId)).filter(Boolean);
 }
 
 function renderCustomQuizSection() {
+  const phaseOneCount = allCards().filter(({ card }) => card.phase === 1).length;
   return `
     <section class="panel custom-quiz-panel">
       <div class="page-heading">
-        <div><h2>Individuelle Abfragen</h2><p class="subheading">Gespeicherte Abfragestapel nach Fach, Thema und Label erstellen.</p></div>
-        <button class="button button-primary" data-action="create-custom-quiz">Neue Abfrage</button>
+        <div><h2>Individuelle Abfragen</h2></div>
+        <div class="custom-quiz-actions">
+          <button class="button" data-action="start-phase-one-quiz" ${phaseOneCount ? "" : "disabled"}>Phase 1 abfragen (${phaseOneCount})</button>
+          <button class="button button-primary" data-action="create-custom-quiz">Neue Abfrage</button>
+        </div>
       </div>
       ${data.customQuizzes.length ? `<div class="custom-quiz-list">${data.customQuizzes.map((quiz) => {
         const remaining = quiz.cardIds.length;
@@ -191,7 +229,7 @@ function renderCustomQuizSection() {
             <button class="button small-button button-quiet" data-action="delete-custom-quiz" data-quiz-id="${escapeHtml(quiz.id)}">Löschen</button>
           </div>
         </div>`;
-      }).join("")}</div>` : '<p class="muted">Noch keine individuelle Abfrage gespeichert.</p>'}
+      }).join("")}</div>` : ""}
     </section>`;
 }
 
@@ -229,7 +267,10 @@ function renderCustomQuizStudy() {
     <article class="study-card">
       <div class="study-meta">
         <span>${escapeHtml(subject.name)} · ${escapeHtml(topic.name)}</span>
-        <span class="phase-pill">Phase ${card.phase} von 8</span>
+        <div class="study-meta-actions">
+          <span class="phase-pill">Phase ${card.phase} von 8</span>
+          <button class="button small-button" data-action="edit-card" data-card-id="${escapeHtml(card.id)}">Bearbeiten</button>
+        </div>
       </div>
       <div class="card-side${cardTextSizeClass(question)}">${formatCardText(question || "")}${questionImage ? `<img class="card-image" src="${questionImage}" alt="Bild auf der Frageseite">` : ""}</div>
       ${(card.labels || []).length ? `<div class="label-list">${card.labels.map((id) => data.labels.find((label) => label.id === id)).filter(Boolean).map((label) => `<span class="label-chip">${escapeHtml(label.name)}</span>`).join("")}</div>` : ""}
@@ -249,8 +290,7 @@ function renderCustomQuizStudy() {
             <button class="button button-primary" data-action="custom-reveal-answer">Antwort aufdecken</button>
           </div>
         </div>`}
-    </article>
-    <p class="queue-note">Richtig beantwortete Karten werden aus diesem Stapel entfernt. Falsch beantwortete Karten bleiben offen.</p>`;
+    </article>`;
 }
 
 function renderStudyPage() {
@@ -274,16 +314,13 @@ function renderStudyPage() {
   if (!currentStudy) {
     return `
       <section class="page-heading">
-        <div><h1>Lernen</h1><p class="subheading">${selectedLabelId || selectedTopicId ? "Für diese Filter sind gerade keine Karten fällig." : "Dein Abfragestapel ist leer."}</p></div>
-        ${studyFilters()}
+        <div><h1>Lernen</h1></div>
       </section>
       ${renderCustomQuizSection()}
+      ${renderStudyQueueHeading()}
       <section class="empty-state">
         <div class="empty-symbol" aria-hidden="true">✓</div>
         <h2>${subjectCount ? (selectedLabelId || selectedTopicId ? "Keine fälligen Karten mit diesen Filtern" : "Alles für jetzt gelernt") : "Erstelle dein erstes Fach"}</h2>
-        <p>${subjectCount
-          ? (selectedLabelId || selectedTopicId ? "Ändere oder entferne einen der Filter, um weitere fällige Karten zu sehen." : "Sobald Karten fällig sind, erscheinen sie hier automatisch.")
-          : "Lege ein Fach und Thema an und füge deine ersten Karteikarten hinzu."}</p>
         <button class="button button-primary" data-page="${subjectCount ? "cards" : "cards"}">
           ${subjectCount ? "Karten verwalten" : "Fach und Karten anlegen"}
         </button>
@@ -301,14 +338,17 @@ function renderStudyPage() {
 
   return `
     <section class="page-heading">
-      <div><h1>Lernen</h1><p class="subheading">${count} ${count === 1 ? "Karte" : "Karten"} im Abfragestapel</p></div>
-      ${studyFilters()}
+      <div><h1>Lernen</h1></div>
     </section>
     ${renderCustomQuizSection()}
+    ${renderStudyQueueHeading(`${count} ${count === 1 ? "Karte" : "Karten"} im Abfragestapel`)}
     <article class="study-card">
       <div class="study-meta">
         <span>${escapeHtml(subject.name)} · ${escapeHtml(topic.name)}${direction === "reverse" ? " · umgedreht" : ""}</span>
-        <span class="phase-pill">Phase ${phase} von 8</span>
+        <div class="study-meta-actions">
+          <span class="phase-pill">Phase ${phase} von 8</span>
+          <button class="button small-button" data-action="edit-card" data-card-id="${escapeHtml(card.id)}">Bearbeiten</button>
+        </div>
       </div>
       <div class="card-side${cardTextSizeClass(question)}">${formatCardText(question || "")}${questionImage ? `<img class="card-image" src="${questionImage}" alt="Bild auf der Frageseite">` : ""}</div>
       ${(card.labels || []).length ? `<div class="label-list">${card.labels.map((id) => data.labels.find((label) => label.id === id)).filter(Boolean).map((label) => `<span class="label-chip">${escapeHtml(label.name)}</span>`).join("")}</div>` : ""}
@@ -328,8 +368,13 @@ function renderStudyPage() {
             <button class="button button-primary" data-action="reveal-answer">Antwort aufdecken</button>
           </div>
         </div>`}
-    </article>
-    <p class="queue-note">Richtige Antworten rücken eine Phase weiter. Falsche Antworten bleiben in Phase 1 und kommen ans Ende des Stapels.</p>`;
+    </article>`;
+}
+
+function renderStudyQueueHeading(countText = "") {
+  const filters = studyFilters();
+  if (!countText && !filters) return "";
+  return `<div class="study-queue-heading"><span class="muted">${countText}</span>${filters}</div>`;
 }
 
 function studyFilters() {
@@ -358,13 +403,13 @@ function renderLabelsSection() {
   return `
     <section class="panel">
       <div class="page-heading">
-        <div><h2>Fachübergreifende Labels</h2><p class="subheading">Labels kannst du Karten aus beliebig vielen Fächern zuordnen.</p></div>
+        <div><h2>Fachübergreifende Labels</h2></div>
         <button class="button button-primary" data-action="open-add-label">Label hinzufügen</button>
       </div>
       ${data.labels.length ? `<div class="label-list">${data.labels.map((label) => `
         <span class="label-chip label-chip-with-delete">${escapeHtml(label.name)}
           <button class="label-delete" type="button" data-action="delete-label" data-label-id="${escapeHtml(label.id)}" aria-label="Label ${escapeHtml(label.name)} löschen" title="Label löschen">×</button>
-        </span>`).join("")}</div>` : '<p class="muted">Noch keine Labels angelegt.</p>'}
+        </span>`).join("")}</div>` : ""}
     </section>`;
 }
 
@@ -379,19 +424,26 @@ function renderCardsPage() {
     <div class="subject-toolbar">
       ${subject
         ? `<select id="card-subject" aria-label="Fach auswählen">${subjectOptions(subject.id)}</select>`
-        : '<span class="muted">Noch kein Fach angelegt.</span>'}
+        : ""}
       <button class="button" data-action="open-add-subject">Fach hinzufügen</button>
       ${subject ? '<button class="button" data-action="open-add-topic">Thema hinzufügen</button><button class="button button-primary" data-action="open-add-card">Karte hinzufügen</button>' : ""}
     </div>`;
-  const topicContent = subject ? subject.topics.map((topic) => `
+  const topicContent = subject ? subject.topics.map((topic) => {
+    const isOpen = openTopicIds.has(topic.id);
+    const cardsId = `topic-cards-${topic.id}`;
+    return `
     <section class="topic-block">
       <div class="topic-heading">
-        <h3>${escapeHtml(topic.name)} <span class="muted">(${topic.cards.length})</span></h3>
+        <button class="topic-toggle" data-action="toggle-topic" data-topic-id="${escapeHtml(topic.id)}" aria-expanded="${isOpen}" aria-controls="${escapeHtml(cardsId)}">
+          <span class="topic-title">${escapeHtml(topic.name)} <span class="muted">(${topic.cards.length})</span></span>
+          <span class="topic-chevron" aria-hidden="true"></span>
+        </button>
         <div class="inline-actions">
           <button class="button small-button" data-action="open-add-card" data-topic-id="${escapeHtml(topic.id)}">Karte hinzufügen</button>
           <button class="button small-button button-quiet" data-action="delete-topic" data-topic-id="${escapeHtml(topic.id)}">Thema löschen</button>
         </div>
       </div>
+      <div id="${escapeHtml(cardsId)}" class="topic-content" ${isOpen ? "" : "hidden"}>
       ${topic.cards.length ? topic.cards.map((card) => `
         <div class="card-row">
           <label class="card-select">
@@ -399,7 +451,8 @@ function renderCardsPage() {
           </label>
           <div class="card-preview">
             <strong>${formatCardText(card.question || (card.questionImage ? "Bildkarte" : "Ohne Frage"))}</strong>
-            <span>Phase ${card.phase}/8${card.reverse ? " · Abfrage auch umgedreht" : ""}</span>
+            <span>Phase ${card.phase}/8 · Nächste Abfrage: ${formatDueDate(card.dueAt)}</span>
+            ${card.reverse ? `<span>Umgedreht: Phase ${card.reversePhase}/8 · Nächste Abfrage: ${formatDueDate(card.reverseDueAt)}</span>` : ""}
             ${(card.labels || []).length ? `<div class="label-list">${card.labels.map((id) => data.labels.find((label) => label.id === id)).filter(Boolean).map((label) => `<span class="label-chip">${escapeHtml(label.name)}</span>`).join("")}</div>` : ""}
           </div>
           <div class="card-row-actions">
@@ -407,12 +460,14 @@ function renderCardsPage() {
             <button class="button small-button" data-action="move-card-phase" data-card-id="${escapeHtml(card.id)}">Phase ändern</button>
             <button class="button small-button button-quiet" data-action="delete-card" data-card-id="${escapeHtml(card.id)}">Löschen</button>
           </div>
-        </div>`).join("") : '<p class="muted">Noch keine Karten in diesem Thema.</p>'}
-    </section>`).join("") : "";
+        </div>`).join("") : ""}
+        </div>
+    </section>`;
+  }).join("") : "";
 
   return `
     <section class="page-heading">
-      <div><h1>Karten</h1><p class="subheading">Fächer, Themen und Karteikarten verwalten.</p></div>
+      <div><h1>Karten</h1></div>
     </section>
     ${renderLabelsSection()}
     <section class="panel">
@@ -430,21 +485,282 @@ function renderCardsPage() {
           <button class="button small-button button-quiet" data-action="delete-subject">Fach löschen</button>
           <button class="button small-button" data-action="import-csv">CSV/ZIP importieren</button>
         </div>
-        ${topicContent || '<p class="muted" style="margin-top:20px">Noch keine Themen angelegt. Füge ein Thema hinzu, um Karten zu erstellen.</p>'}`
-        : '<p class="muted" style="margin-top:20px">Füge zuerst ein Fach hinzu.</p>'}
+        ${topicContent}`
+        : ""}
     </section>`;
+}
+
+function analysisCards() {
+  return allCards().filter(({ subject }) => !analysisSubjectId || subject.id === analysisSubjectId);
+}
+
+function analysisLog() {
+  return data.reviewLog.filter((entry) => !analysisSubjectId || entry.subjectId === analysisSubjectId);
+}
+
+function problemCards() {
+  const since = Date.now() - PROBLEM_CARD_DAYS * DAY_MS;
+  const counts = new Map();
+  for (const entry of analysisLog()) {
+    if (entry.at < since) continue;
+    const count = counts.get(entry.cardId) || { wrong: 0, total: 0 };
+    count.total += 1;
+    if (!entry.correct) count.wrong += 1;
+    counts.set(entry.cardId, count);
+  }
+  return analysisCards()
+    .map((cardInfo) => ({ ...cardInfo, ...counts.get(cardInfo.card.id) }))
+    .filter(({ wrong }) => wrong)
+    .sort((left, right) => right.wrong - left.wrong || right.wrong / right.total - left.wrong / left.total)
+    .slice(0, PROBLEM_CARD_LIMIT);
+}
+
+function renderStatTiles(tiles) {
+  return `<div class="stat-tiles">${tiles.map(([label, value]) =>
+    `<div class="stat-tile"><span>${label}</span><strong>${value}</strong></div>`).join("")}</div>`;
+}
+
+function renderColumnChart(items, max) {
+  return `<div class="column-chart">${items.map(({ value, text, label, tip, current }) => `
+    <div class="column${current ? " column-current" : ""}" data-tip="${escapeHtml(tip)}">
+      <div class="column-plot">
+        <span class="column-value">${text}</span>
+        <div class="column-bar" style="height:${max && value ? Math.max(1.5, value / max * 85) : 0}%"></div>
+      </div>
+      <span class="column-label">${label}</span>
+    </div>`).join("")}</div>`;
+}
+
+function renderMeterRow(name, part, total, extraClass = "") {
+  const percent = Math.round(part / total * 100);
+  return `<div class="meter-row ${extraClass}">
+    <span class="meter-name">${escapeHtml(name)}</span>
+    <div class="meter-track" aria-hidden="true"><div class="meter-fill" style="width:${percent}%"></div></div>
+    <span class="meter-value"><strong>${percent} %</strong> ${part} von ${total}</span>
+  </div>`;
+}
+
+function renderPhaseChart(cards) {
+  const counts = Array(8).fill(0);
+  for (const { card } of cards) counts[card.phase - 1] += 1;
+  return `<section class="panel">
+    <h2>Karten pro Phase</h2>
+    ${renderColumnChart(counts.map((count, index) => ({
+      value: count, text: count, label: index + 1,
+      tip: `Phase ${index + 1}: ${count} ${count === 1 ? "Karte" : "Karten"}`
+    })), Math.max(...counts))}
+  </section>`;
+}
+
+function renderForecast(dueTimes) {
+  const today = dayNumber(Date.now());
+  const counts = Array(14).fill(0);
+  for (const dueAt of dueTimes) {
+    const offset = Math.max(0, dayNumber(dueAt) - today);
+    if (offset < counts.length) counts[offset] += 1;
+  }
+  return `<section class="panel">
+    <h2>Fällige Abfragen, nächste 14 Tage</h2>
+    ${renderColumnChart(counts.map((count, offset) => {
+      const day = today + offset;
+      const name = offset ? formatDay(day, { weekday: "long" }) : "Heute";
+      return {
+        value: count, text: count, current: !offset,
+        label: `${formatDay(day, { weekday: "short" })}<br>${formatDay(day, { day: "numeric" })}`,
+        tip: `${name}, ${formatDay(day, { day: "2-digit", month: "2-digit" })}: ${count} ${count === 1 ? "Abfrage" : "Abfragen"}`
+      };
+    }), Math.max(...counts))}
+  </section>`;
+}
+
+function renderProgress(cards) {
+  const summarize = (name, list) => ({
+    name, total: list.length,
+    learned: list.filter((card) => card.phase >= LEARNED_PHASE).length,
+    average: list.reduce((sum, card) => sum + card.phase, 0) / list.length
+  });
+  const weakestFirst = (left, right) =>
+    left.learned / left.total - right.learned / right.total || left.average - right.average;
+  const subjects = [...new Set(cards.map(({ subject }) => subject))].map((subject) => ({
+    ...summarize(subject.name, subject.topics.flatMap((topic) => topic.cards)),
+    topics: subject.topics.filter((topic) => topic.cards.length)
+      .map((topic) => summarize(topic.name, topic.cards)).sort(weakestFirst)
+  })).sort(weakestFirst);
+  if (!subjects.length) return "";
+  return `<section class="panel">
+    <h2>Lernstand: Karten ab Phase ${LEARNED_PHASE}</h2>
+    ${subjects.map((subject) => `<div class="meter-group">
+      ${renderMeterRow(subject.name, subject.learned, subject.total, "meter-row-main")}
+      ${subject.topics.map((topic) => renderMeterRow(topic.name, topic.learned, topic.total)).join("")}
+    </div>`).join("")}
+  </section>`;
+}
+
+function renderProblemCards() {
+  const cards = problemCards();
+  if (!cards.length) return "";
+  return `<section class="panel">
+    <div class="page-heading">
+      <h2>Problemkarten, letzte ${PROBLEM_CARD_DAYS} Tage</h2>
+      <button class="button button-primary" data-action="start-problem-quiz">Diese Karten abfragen</button>
+    </div>
+    ${cards.map(({ subject, topic, card, wrong, total }) => `
+      <div class="card-row problem-row">
+        <div class="card-preview">
+          <strong>${formatCardText(card.question || "Bildkarte")}</strong>
+          <span>${escapeHtml(subject.name)} · ${escapeHtml(topic.name)} · Phase ${card.phase}/8</span>
+        </div>
+        <span class="problem-count">${wrong} von ${total} falsch</span>
+        <button class="button small-button" data-action="edit-card" data-card-id="${escapeHtml(card.id)}">Bearbeiten</button>
+      </div>`).join("")}
+  </section>`;
+}
+
+function renderHitRates(log) {
+  if (!log.length) return "";
+  const rate = (entries) => ({ total: entries.length, correct: entries.filter((entry) => entry.correct).length });
+  const weekStart = (day) => day - (day + 3) % 7; // Day 0 (1970-01-01) was a Thursday.
+  const currentWeek = weekStart(dayNumber(Date.now()));
+  const byWeek = new Map();
+  for (const entry of log) {
+    const week = weekStart(dayNumber(entry.at));
+    if (!byWeek.has(week)) byWeek.set(week, []);
+    byWeek.get(week).push(entry);
+  }
+  const weeks = Array.from({ length: 12 }, (_, index) => {
+    const week = currentWeek - (11 - index) * 7;
+    const { total, correct } = rate(byWeek.get(week) || []);
+    const percent = total ? Math.round(correct / total * 100) : 0;
+    const date = formatDay(week, { day: "2-digit", month: "2-digit" });
+    return {
+      value: percent, text: total ? percent : "–", current: index === 11,
+      label: index % 2 ? date : "",
+      tip: `Woche ab ${date}: ${total ? `${percent} % (${correct} von ${total})` : "keine Antworten"}`
+    };
+  });
+  const subjects = data.subjects
+    .map((subject) => ({ name: subject.name, ...rate(log.filter((entry) => entry.subjectId === subject.id)) }))
+    .filter(({ total }) => total);
+  // Custom quizzes ignore the schedule, so they say nothing about the phase intervals.
+  const phases = Array.from({ length: 8 }, (_, index) => ({
+    name: `Phase ${index + 1}`,
+    ...rate(log.filter((entry) => !entry.custom && entry.phase === index + 1))
+  })).filter(({ total }) => total);
+  const rows = (items) => items.map(({ name, correct, total }) => renderMeterRow(name, correct, total)).join("");
+  return `<section class="panel">
+    <h2>Trefferquote</h2>
+    <h3>Pro Woche, in %</h3>
+    ${renderColumnChart(weeks, 100)}
+    ${subjects.length ? `<h3 class="chart-heading">Pro Fach</h3>${rows(subjects)}` : ""}
+    ${phases.length ? `<h3 class="chart-heading">Pro Phase, nur fällige Abfragen</h3>${rows(phases)}` : ""}
+  </section>`;
+}
+
+function learningStreaks(days, today) {
+  let longest = 0;
+  let run = 0;
+  let previous = null;
+  for (const day of [...days].sort((left, right) => left - right)) {
+    run = previous === day - 1 ? run + 1 : 1;
+    longest = Math.max(longest, run);
+    previous = day;
+  }
+  // Today still counts as open, so a run that ended yesterday is not broken yet.
+  return { longest, current: previous !== null && previous >= today - 1 ? run : 0 };
+}
+
+function renderActivity(log) {
+  const today = dayNumber(Date.now());
+  const counts = new Map();
+  for (const entry of log) {
+    const day = dayNumber(entry.at);
+    counts.set(day, (counts.get(day) || 0) + 1);
+  }
+  const { longest, current } = learningStreaks(counts.keys(), today);
+  const weekCount = 20;
+  const firstDay = today - (today + 3) % 7 - (weekCount - 1) * 7;
+  const level = (count) => [1, 10, 25, 50].filter((limit) => count >= limit).length;
+  const cells = [];
+  for (let day = firstDay; day <= today; day += 1) {
+    const count = counts.get(day) || 0;
+    const tip = `${formatDay(day, { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" })}: ${count} ${count === 1 ? "Antwort" : "Antworten"}`;
+    cells.push(`<div class="heat-cell heat-${level(count)}" role="img" aria-label="${tip}" data-tip="${tip}"></div>`);
+  }
+  const months = [];
+  for (let week = 0; week < weekCount; week += 1) {
+    const month = formatDay(firstDay + week * 7, { month: "short" });
+    if (month !== months.at(-1)?.month) months.push({ month, week });
+  }
+  // Drop a leading month label that would collide with the next one.
+  if (months.length > 1 && months[1].week < 2) months.shift();
+  const dayText = (count) => `${count} ${count === 1 ? "Tag" : "Tage"}`;
+  return `<section class="panel">
+    <h2>Lernaktivität</h2>
+    ${renderStatTiles([
+      ["Antworten heute", counts.get(today) || 0],
+      ["Aktuelle Lernserie", dayText(current)],
+      ["Längste Lernserie", dayText(longest)]
+    ])}
+    <div class="heatmap">
+      <div class="heat-months">${months.map(({ month, week }) => `<span style="grid-column:${week + 1}">${month}</span>`).join("")}</div>
+      <div class="heat-days" aria-hidden="true"><span>Mo</span><span></span><span>Mi</span><span></span><span>Fr</span><span></span><span></span></div>
+      <div class="heat-grid">${cells.join("")}</div>
+      <div class="heat-legend" aria-hidden="true">${["0", "1–9", "10–24", "25–49", "50+"].map((text, index) =>
+        `<span><i class="heat-cell heat-${index}"></i>${text}</span>`).join("")}</div>
+    </div>
+  </section>`;
+}
+
+function renderAnalysisPage() {
+  if (!data.subjects.some((subject) => subject.id === analysisSubjectId)) analysisSubjectId = "";
+  const cards = analysisCards();
+  const log = analysisLog();
+  const dueTimes = cards.flatMap(({ card }) => card.reverse ? [card.dueAt, card.reverseDueAt] : [card.dueAt]);
+  const now = Date.now();
+  const learned = cards.filter(({ card }) => card.phase >= LEARNED_PHASE).length;
+  return `
+    <section class="page-heading">
+      <h1>Analyse</h1>
+      ${data.subjects.length ? `<label class="study-filter">Fach
+        <select id="analysis-subject"><option value="">Alle Fächer</option>${subjectOptions(analysisSubjectId)}</select>
+      </label>` : ""}
+    </section>
+    ${renderStatTiles([
+      ["Karten", cards.length],
+      ["Jetzt fällige Abfragen", dueTimes.filter((dueAt) => dueAt <= now).length],
+      [`Ab Phase ${LEARNED_PHASE}`, `${cards.length ? Math.round(learned / cards.length * 100) : 0} %`]
+    ])}
+    ${renderPhaseChart(cards)}
+    ${renderForecast(dueTimes)}
+    ${renderProgress(cards)}
+    ${renderProblemCards()}
+    ${renderHitRates(log)}
+    ${renderActivity(log)}`;
+}
+
+function hideChartTip() {
+  chartTip.hidden = true;
+}
+
+function showChartTip(target) {
+  chartTip.textContent = target.dataset.tip;
+  chartTip.hidden = false;
+  const box = target.getBoundingClientRect();
+  const width = chartTip.offsetWidth;
+  const left = Math.min(Math.max(8, box.left + box.width / 2 - width / 2), document.documentElement.clientWidth - width - 8);
+  const above = box.top - chartTip.offsetHeight - 6;
+  chartTip.style.left = `${left}px`;
+  chartTip.style.top = `${above > 8 ? above : box.bottom + 6}px`;
 }
 
 function renderSettingsPage() {
   const subject = selectedSubject();
   return `
     <section class="page-heading">
-      <div><h1>Einstellungen</h1><p class="subheading">Alles wird lokal auf diesem Gerät gespeichert.</p></div>
+      <div><h1>Einstellungen</h1></div>
     </section>
-    <section class="panel">
+    ${subject ? `<section class="panel">
       <h2>Phasenintervalle</h2>
-      <p class="muted">Nach einer richtigen Antwort wartet die Karte das eingestellte Intervall der neuen Phase, bevor sie wieder abgefragt wird. Neue Karten sind sofort fällig.</p>
-      ${subject ? `
         <label class="field-label settings-subject">Fach auswählen
           <select id="settings-subject">${subjectOptions(subject.id)}</select>
         </label>
@@ -455,21 +771,15 @@ function renderSettingsPage() {
             </label>`).join("")}
         </div>
         <button class="button button-primary" data-action="save-intervals">Intervalle speichern</button>
-      ` : '<p class="muted">Lege zuerst ein Fach an.</p>'}
-    </section>
+    </section>` : ""}
     <section class="panel">
       <h2>Import und Export</h2>
-      <p class="muted">Ein Backup enthält Fächer, Karten, Lernstände und Bilder. Es lässt sich zwischen Geräten übertragen. CSV importiert neue Textkarten.</p>
       <div class="toolbar">
         <button class="button" data-action="export-backup">Backup exportieren</button>
         <button class="button" data-action="import-backup">Backup importieren</button>
         <button class="button" data-action="import-csv">CSV/ZIP importieren</button>
       </div>
       <p class="field-hint">CSV-Spalten: <code>subject,topic,question,answer,reverse,labels</code>, optional <code>questionImage,answerImage</code>. Labels trennst du mit |. Die Überschriften dürfen auch auf Deutsch lauten. Für Fett und Kursiv verwende <code>**fett**</code> und <code>*kursiv*</code>. Für Bilder wähle eine ZIP-Datei mit der CSV und den Bilddateien; die Bildspalten enthalten die Dateinamen.</p>
-    </section>
-    <section class="panel">
-      <h2>Offline und Datenschutz</h2>
-      <p class="muted">Die App benötigt kein Konto und sendet keine Daten an einen Server. Nach dem ersten Laden ist sie offline nutzbar. Nutze regelmäßig den Backup-Export, um deinen Lernstand auf ein anderes Gerät zu übertragen.</p>
     </section>`;
 }
 
@@ -577,8 +887,7 @@ function openCreateCustomQuiz() {
     </label>
     <label class="checkbox-row"><input type="checkbox" name="resetWrongToPhaseOne">
       Bei falscher Antwort die Karte in Phase 1 verschieben
-    </label>
-    <p class="field-hint">Standardmäßig bleibt eine falsch beantwortete Karte in ihrer aktuellen Phase.</p>`,
+    </label>`,
     async (form) => {
       const name = form.get("name").trim();
       if (!name) throw new Error("Bitte gib der Abfrage einen Namen.");
@@ -623,11 +932,10 @@ function cardEditorContent(subject, topicId, existing) {
     ${existing?.answerImage ? '<label class="checkbox-row"><input type="checkbox" name="removeAnswerImage"> Vorhandenes Antwortbild entfernen</label>' : ""}
     ${data.labels.length ? `<fieldset class="label-fieldset"><legend>Labels (fachübergreifend)</legend>
       ${data.labels.map((label) => `<label class="checkbox-row"><input type="checkbox" name="labels" value="${escapeHtml(label.id)}" ${(existing?.labels || []).includes(label.id) ? "checked" : ""}> ${escapeHtml(label.name)}</label>`).join("")}
-    </fieldset>` : '<p class="field-hint">Lege im Kartenbereich ein fachübergreifendes Label an, um es dieser Karte zuzuordnen.</p>'}
+    </fieldset>` : ""}
     <label class="checkbox-row"><input type="checkbox" name="reverse" ${existing?.reverse ? "checked" : ""}>
       Diese Karte auch umgedreht abfragen (Frage und Antwort tauschen)
-    </label>
-    <p class="field-hint">Auf jeder Seite muss Text oder ein Bild vorhanden sein. Die umgedrehte Abfrage hat einen eigenen Lernstand.</p>`;
+    </label>`;
 }
 
 function readFileAsDataUrl(file) {
@@ -642,10 +950,11 @@ function readFileAsDataUrl(file) {
 }
 
 async function openCardEditor(existingCard = null, initialTopicId = null) {
-  const subject = selectedSubject();
+  const existingInfo = existingCard && allCards().find(({ card }) => card.id === existingCard.id);
+  const subject = existingInfo?.subject || selectedSubject();
   if (!subject) return showToast("Lege zuerst ein Fach an.");
   if (!subject.topics.length) return showToast("Lege zuerst ein Thema an.");
-  const existingTopic = existingCard && subject.topics.find((topic) => topic.cards.includes(existingCard));
+  const existingTopic = existingInfo?.topic;
   openEditor(existingCard ? "Karte bearbeiten" : "Karte hinzufügen",
     cardEditorContent(subject, existingTopic?.id || initialTopicId || subject.topics[0].id, existingCard),
     async (form) => {
@@ -683,6 +992,16 @@ async function openCardEditor(existingCard = null, initialTopicId = null) {
         card.reverseDueAt = now;
       }
       if (!existingCard) targetTopic.cards.push(card);
+    }, () => {
+      if (!existingCard) return;
+      const updatedInfo = findCard(existingCard.id);
+      if (!updatedInfo) return;
+      if (currentStudy?.card.id === existingCard.id) {
+        currentStudy = { ...currentStudy, ...updatedInfo };
+      }
+      if (currentCustomStudy?.card.id === existingCard.id) {
+        currentCustomStudy = updatedInfo;
+      }
     });
 }
 
@@ -701,8 +1020,7 @@ function openCardPhaseEditor(card) {
     ${card.reverse ? `
       <label class="field-label">Umgedrehte Abfrage
         <select name="reversePhase">${phaseOptions(card.reversePhase || 1)}</select>
-      </label>` : ""}
-    <p class="field-hint">Neue Phasen erhalten das eingestellte Intervall des ausgewählten Fachs. Phase 1 ist sofort fällig.</p>`,
+      </label>` : ""}`,
     (form) => {
       const now = Date.now();
       const phase = Number(form.get("phase"));
@@ -738,8 +1056,7 @@ function openBulkCardPhaseEditor(cards) {
     ${hasReverse ? `
       <label class="field-label">Umgedrehte Abfrage
         <select name="reversePhase">${phaseOptions(1)}</select>
-      </label>` : ""}
-    <p class="field-hint">Die Fälligkeit wird pro Karte anhand des Intervalls ihres Fachs gesetzt. Phase 1 ist sofort fällig.</p>`,
+      </label>` : ""}`,
     (form) => {
       const phase = Number(form.get("phase"));
       const reversePhase = Number(form.get("reversePhase"));
@@ -806,11 +1123,20 @@ function compareAnswer() {
   render();
 }
 
+function logAnswer({ subject, card }, direction, correct, custom) {
+  data.reviewLog.push({
+    at: Date.now(), cardId: card.id, subjectId: subject.id,
+    phase: direction === "reverse" ? card.reversePhase : card.phase,
+    direction, correct, custom
+  });
+}
+
 async function recordAnswer(correct) {
   const { card, direction, subject } = currentStudy;
   const phaseProperty = direction === "reverse" ? "reversePhase" : "phase";
   const dueProperty = direction === "reverse" ? "reverseDueAt" : "dueAt";
   const failedKey = `${card.id}:${direction}`;
+  logAnswer(currentStudy, direction, correct, false);
   const phase = correct ? Math.min(8, card[phaseProperty] + 1) : 1;
   card[phaseProperty] = phase;
   if (correct) {
@@ -1132,6 +1458,16 @@ function validateBackup(value) {
     throw new Error("Im Backup sind individuelle Abfragen ungültig.");
   }
   value.customQuizzes ||= [];
+  if (value.reviewLog !== undefined && (!Array.isArray(value.reviewLog) ||
+      value.reviewLog.some((entry) =>
+        !entry || !Number.isFinite(entry.at) ||
+        typeof entry.cardId !== "string" ||
+        typeof entry.subjectId !== "string" ||
+        !Number.isInteger(entry.phase) || entry.phase < 1 || entry.phase > 8 ||
+        typeof entry.correct !== "boolean"))) {
+    throw new Error("Im Backup ist das Antwortprotokoll ungültig.");
+  }
+  value.reviewLog ||= [];
   for (const { card } of value.subjects.flatMap((subject) =>
     subject.topics.flatMap((topic) => topic.cards.map((card) => ({ card })))
   )) card.labels ||= [];
@@ -1163,20 +1499,51 @@ function importBackupFile(file) {
   reader.readAsText(file);
 }
 
+function startCustomQuiz(quizId) {
+  activeCustomQuizId = quizId;
+  currentCustomStudy = null;
+  customAnswerRevealed = false;
+  customTypedComparison = null;
+  customTypedAnswer = "";
+  setPage("study");
+}
+
+async function startGeneratedQuiz(id, name, cardIds) {
+  const existing = data.customQuizzes.find((quiz) => quiz.id === id);
+  if (existing) {
+    existing.cardIds = cardIds;
+  } else {
+    data.customQuizzes.push({
+      id, name, subjectId: "", topicId: "", labelId: "", resetWrongToPhaseOne: false, cardIds
+    });
+  }
+  await saveData();
+  startCustomQuiz(id);
+}
+
+function startPhaseOneQuiz() {
+  const cardIds = allCards().filter(({ card }) => card.phase === 1).map(({ card }) => card.id);
+  if (!cardIds.length) return showToast("In Phase 1 sind gerade keine Karten.");
+  return startGeneratedQuiz(PHASE_ONE_QUIZ_ID, "Alle Karten in Phase 1", cardIds);
+}
+
+function startProblemQuiz() {
+  const cardIds = problemCards().map(({ card }) => card.id);
+  if (!cardIds.length) return;
+  return startGeneratedQuiz(PROBLEM_QUIZ_ID, "Problemkarten", cardIds);
+}
+
 async function handleAction(action, target) {
   if (action === "open-add-subject") return openAddSubject();
   if (action === "open-add-topic") return openAddTopic();
   if (action === "open-add-label") return openAddLabel();
   if (action === "open-add-card") return openCardEditor(null, target.dataset.topicId);
   if (action === "create-custom-quiz") return openCreateCustomQuiz();
+  if (action === "start-phase-one-quiz") return startPhaseOneQuiz();
+  if (action === "start-problem-quiz") return startProblemQuiz();
   if (action === "start-custom-quiz") {
     if (!data.customQuizzes.some((quiz) => quiz.id === target.dataset.quizId)) return;
-    activeCustomQuizId = target.dataset.quizId;
-    currentCustomStudy = null;
-    customAnswerRevealed = false;
-    customTypedComparison = null;
-    customTypedAnswer = "";
-    return render();
+    return startCustomQuiz(target.dataset.quizId);
   }
   if (action === "stop-custom-quiz") {
     activeCustomQuizId = null;
@@ -1221,6 +1588,10 @@ async function handleAction(action, target) {
   if (action === "custom-answer-wrong") {
     const quiz = activeCustomQuiz();
     if (!quiz || !currentCustomStudy) return;
+    logAnswer(currentCustomStudy, "forward", false, true);
+    const cardId = currentCustomStudy.card.id;
+    quiz.cardIds = quiz.cardIds.filter((id) => id !== cardId);
+    quiz.cardIds.push(cardId);
     if (quiz.resetWrongToPhaseOne) {
       currentCustomStudy.card.phase = 1;
       currentCustomStudy.card.dueAt = Date.now();
@@ -1229,6 +1600,7 @@ async function handleAction(action, target) {
         currentCustomStudy.card.reverseDueAt = Date.now();
       }
     }
+    currentCustomStudy = null;
     customAnswerRevealed = false;
     customTypedComparison = null;
     customTypedAnswer = "";
@@ -1238,6 +1610,7 @@ async function handleAction(action, target) {
   if (action === "custom-answer-correct") {
     const quiz = activeCustomQuiz();
     if (!quiz || !currentCustomStudy) return;
+    logAnswer(currentCustomStudy, "forward", true, true);
     quiz.cardIds = quiz.cardIds.filter((id) => id !== currentCustomStudy.card.id);
     currentCustomStudy = null;
     customAnswerRevealed = false;
@@ -1265,6 +1638,12 @@ async function handleAction(action, target) {
   if (action === "compare-answer") return compareAnswer();
   if (action === "answer-correct") return recordAnswer(true);
   if (action === "answer-wrong") return recordAnswer(false);
+  if (action === "toggle-topic") {
+    const topicId = target.dataset.topicId;
+    if (openTopicIds.has(topicId)) openTopicIds.delete(topicId);
+    else openTopicIds.add(topicId);
+    return render();
+  }
   if (action === "save-intervals") {
     const subject = selectedSubject();
     if (!subject) return;
@@ -1314,6 +1693,7 @@ async function handleAction(action, target) {
     const subject = selectedSubject();
     const topic = subject?.topics.find((item) => item.id === target.dataset.topicId);
     if (!topic || !window.confirm(`Thema „${topic.name}“ und alle Karten darin löschen?`)) return;
+    openTopicIds.delete(topic.id);
     const deletedCardIds = new Set(topic.cards.map((card) => card.id));
     if (selectedTopicId === topic.id) selectedTopicId = "";
     for (const id of deletedCardIds) selectedCardIds.delete(id);
@@ -1387,7 +1767,10 @@ document.addEventListener("change", (event) => {
     const topicSelect = document.querySelector("#custom-quiz-topic");
     if (topicSelect) topicSelect.innerHTML = customQuizTopicOptions(event.target.value);
   }
-  if (event.target.id === "study-label") {
+  if (event.target.id === "analysis-subject") {
+    analysisSubjectId = event.target.value;
+    render();
+  } else if (event.target.id === "study-label") {
     selectedLabelId = event.target.value;
     currentStudy = null;
     render();
@@ -1406,6 +1789,13 @@ document.addEventListener("change", (event) => {
     render();
   }
 });
+
+document.addEventListener("pointerover", (event) => {
+  const target = event.target.closest?.("[data-tip]");
+  if (target) showChartTip(target);
+  else hideChartTip();
+});
+window.addEventListener("scroll", hideChartTip, { passive: true });
 
 document.addEventListener("input", (event) => {
   if (event.target.id === "typed-answer") typedAnswer = event.target.value;
@@ -1432,6 +1822,7 @@ async function initialize() {
     if (!Array.isArray(data.subjects)) throw new Error("Die lokalen Daten sind beschädigt.");
     data.labels ||= [];
     data.customQuizzes ||= [];
+    data.reviewLog ||= [];
     const existingCardIds = new Set(allCards().map(({ card }) => card.id));
     data.customQuizzes.forEach((quiz) => {
       quiz.cardIds = (quiz.cardIds || []).filter((cardId) => existingCardIds.has(cardId));
@@ -1452,7 +1843,7 @@ async function initialize() {
         sessionStorage.setItem(reloadKey, "1");
         window.location.reload();
       });
-      navigator.serviceWorker.register("./sw.js?v=14", { updateViaCache: "none" }).then((registration) => {
+      navigator.serviceWorker.register("./sw.js?v=16", { updateViaCache: "none" }).then((registration) => {
         registration.update();
       }).catch((error) => {
         console.error("Service Worker konnte nicht registriert werden:", error);
